@@ -36,19 +36,6 @@ export const api = {
       `/api/subjects${includeArchived ? "?includeArchived=1" : ""}`,
     ),
 
-  /** 课表课名 → 教材库 的匹配（withModel=false 只看已确认映射，不调模型） */
-  subjectMatches: (withModel = true) =>
-    req<{ ok: boolean; courses: import("./types.ts").CourseMatchRow[] }>(
-      `/api/subjects/match${withModel ? "" : "?model=0"}`,
-    ),
-
-  /** 确认/否决一条课名匹配；确认后写进别名表永久生效 */
-  confirmAlias: (alias: string, code: string, accepted: boolean) =>
-    req<{ ok: boolean; message: string }>("/api/subjects/alias", {
-      method: "POST",
-      body: JSON.stringify({ alias, code, accepted }),
-    }),
-
   /** 自述习惯：一条就注入（不受模型证据阈值限制） */
   saveManualHabit: (body: {
     dimension: string;
@@ -141,13 +128,6 @@ export const api = {
       subjects: import("./types.ts").SubjectSummary[];
       totals: { subjects: number; ready: number; mistakes: number; unresolved: number };
     }>("/api/progress/overview"),
-
-  /** 学习路径的科目范围预检：要不要调用多科目知识库 */
-  roadmapScope: (body: { course: string; courses: string[]; intent?: string }) =>
-    req<import("./types.ts").CourseScopeResponse>("/api/roadmap/scope", {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
 
   /** AI 辅助科目的候选（来自课程表）与勾选状态 */
   aiSubjects: () =>
@@ -253,6 +233,72 @@ export const api = {
         body: JSON.stringify({ course, weight: percent }),
       },
     ),
+
+  /** Todo 任务清单：默认只返回未完成；course 过滤时并上未归类 */
+  todos: (opts?: { course?: string; includeDone?: boolean }) => {
+    const q = new URLSearchParams();
+    if (opts?.course) q.set("course", opts.course);
+    if (opts?.includeDone) q.set("includeDone", "1");
+    const qs = q.toString();
+    return req<{
+      ok: boolean;
+      today: string;
+      todos: import("./types.ts").Todo[];
+      stats: import("./types.ts").TodoStats;
+    }>(`/api/todos${qs ? `?${qs}` : ""}`);
+  },
+
+  /** 截图/文字 → 任务草稿；截止时间识别不到时为 null，必须由用户补 */
+  extractTodos: (body: { image?: string; text?: string }) =>
+    req<{
+      ok: boolean;
+      todos: import("./types.ts").TodoDraft[];
+      text: string;
+      artifactId: number | null;
+      model: string;
+      ms: number;
+    }>("/api/todos/extract", { method: "POST", body: JSON.stringify(body) }),
+
+  /** 保存一条任务：dueDate 与 estMinutes 必填 */
+  createTodo: (body: {
+    title: string;
+    detail?: string | null;
+    dueDate: string;
+    estMinutes: number;
+    preferWindow?: string;
+    course?: string | null;
+    artifactId?: number | null;
+    source?: "manual" | "image";
+  }) =>
+    req<{ ok: boolean; todo: import("./types.ts").Todo }>("/api/todos", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  setTodoDone: (id: number, done: boolean) =>
+    req<{ ok: boolean; todo: import("./types.ts").Todo }>(`/api/todos/${id}/done`, {
+      method: "POST",
+      body: JSON.stringify({ done }),
+    }),
+
+  updateTodo: (
+    id: number,
+    body: {
+      title?: string;
+      detail?: string | null;
+      dueDate?: string;
+      estMinutes?: number;
+      preferWindow?: string;
+      course?: string | null;
+      done?: boolean;
+    },
+  ) =>
+    req<{ ok: boolean; todo: import("./types.ts").Todo }>(`/api/todos/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+
+  deleteTodo: (id: number) => req<{ ok: boolean }>(`/api/todos/${id}`, { method: "DELETE" }),
 
   /** 把排期建议写进日程；冲突块后端会跳过并回报 */
   applyPlan: (blocks: import("./types.ts").PlanBlock[]) =>

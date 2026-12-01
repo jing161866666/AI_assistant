@@ -293,7 +293,33 @@ CREATE TABLE IF NOT EXISTS goal (
   updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- ── Todo 任务清单：作业/项目/事务，独立于日程 ────────────────
+-- 为什么单独一张表：任务有"截止时间"和"预计耗时"，但还没决定什么时候做；
+-- 排期时才把未完成的 Todo 读进上下文，由模型决定放到哪个空档。
+-- course_code 可为 NULL（未归类）；due_date 必填（识别不到时由用户补），
+-- est_minutes 必填（用户自己估，模型不许代填）。
+CREATE TABLE IF NOT EXISTS todo (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  course_code TEXT,
+  title       TEXT NOT NULL,           -- 任务名，如「第 10 章习题 3.1-3.5」
+  detail      TEXT,                    -- 具体要求（原话要点，不是模型改写）
+  due_date    TEXT NOT NULL,           -- YYYY-MM-DD
+  est_minutes INTEGER NOT NULL,        -- 预计耗时（分钟）
+  -- 期望完成的时段：any / morning / afternoon / evening / HH:MM-HH:MM
+  -- 排期时模型必须把块放进这个时段；代码校验（src/schedule/plan-llm.ts）
+  prefer_window TEXT NOT NULL DEFAULT 'any',
+  done        INTEGER NOT NULL DEFAULT 0,
+  done_at     TEXT,
+  source      TEXT NOT NULL DEFAULT 'manual',   -- manual / image
+  artifact_id INTEGER REFERENCES artifact(id) ON DELETE SET NULL,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_todo_due  ON todo(done, due_date);
+CREATE INDEX IF NOT EXISTS idx_todo_course ON todo(course_code);
+
 -- ── 学习路径：由目标 + 现有基础 + 日程共同生成 ───────────────
+-- 2026-12 起学习路径规划功能已取消：这两张表保留但不再写入，勿新增读取方。
 -- course_codes 是 JSON 数组：一条路径可以联合多个科目（如「物理第12章 + 高数第3章」）。
 -- 单科目路径就是长度 1 的数组；具体某一条属于哪科，看 roadmap_item.course_code。
 CREATE TABLE IF NOT EXISTS roadmap (
@@ -435,6 +461,15 @@ CREATE TABLE IF NOT EXISTS message (
   created_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_msg_conv ON message(conversation_id);
+
+-- ── 全局 ID 分配：各科目库的 habit id 必须有全局唯一的一段 ────
+-- 为什么需要：界面按 id 删除/否决习惯，而每个科目库各自从 1 开始会撞车
+-- （通识习惯 #1 与物理习惯 #1 同时存在，点删除会删错库）。
+-- 每个科目库首次创建时在这里领一段 100 万个 id 作为 sqlite_sequence 起点。
+CREATE TABLE IF NOT EXISTS id_alloc (
+  scope TEXT PRIMARY KEY,
+  next  INTEGER NOT NULL DEFAULT 1
+);
 
 -- ── 行为事件流：只追加，不改不删，是唯一事实来源 ─────────────
 CREATE TABLE IF NOT EXISTS event (

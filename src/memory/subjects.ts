@@ -2,15 +2,18 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { listTextbookDbs, openTextbookDb, paths } from "../db/index.js";
+import { activeHabitCounts, allChapterRows } from "./habit-store.js";
+import { subjectDbOf } from "./subject-db.js";
 
 /**
  * 科目注册表 —— "增加科目"的唯一入口。
  *
- * 两层隔离，别混：
+ * 两层隔离：
  *   1) 知识库（教材/题库）**物理分库**：data/textbook/course-<code>.db，只读打开。
- *      这门课有没有知识库，看 subject.textbook_file 指向的文件在不在。
- *   2) 学习记忆（进度/错题/习惯）**逻辑分库**：都在一个 learner.db 里，靠 course_code 列区分。
- *      subject.learner_file 预留给第二步"记忆也物理分库"，现在恒为 NULL。
+ *   2) 学习记忆（习惯/章节进度/知识点进度）也**物理分库**：
+ *      data/learners/<learner>-<code>.db，由 `subject.learner_file` 指向。
+ *      通识习惯（course_code=NULL）仍留在 learner.db，所有科目共享。
+ *   错题、资源、目标等暂时仍共用 learner.db。
  *
  * 科目必须先登记再使用：没登记的科目不许写记忆（否则进度会挂在一个不存在科目上），
  * 登记了但知识库没构建的科目可以记录进度/错题/习惯，只是暂时不能问教材与改错。
@@ -192,9 +195,7 @@ function bulkStats(db: DatabaseSync): {
   mistakes: Map<string, SubjectMistakes>;
   habits: Map<string, number>;
 } {
-  const chapterRows = db
-    .prepare("SELECT course_code, chapter_no, status FROM chapter_progress")
-    .all() as unknown as Array<{ course_code: string; chapter_no: number; status: string }>;
+  const chapterRows = allChapterRows(db);
 
   const learnedByCourse = new Map<string, Set<number>>();
   const currentByCourse = new Map<string, number>();
@@ -257,13 +258,7 @@ function bulkStats(db: DatabaseSync): {
     });
   }
 
-  const habitRows = db
-    .prepare(
-      `SELECT COALESCE(course_code,'') AS course_code, COUNT(*) AS n
-         FROM habit WHERE status = 'active' GROUP BY COALESCE(course_code,'')`,
-    )
-    .all() as unknown as Array<{ course_code: string; n: number }>;
-  const habits = new Map(habitRows.map((r) => [r.course_code, Number(r.n)]));
+  const habits = activeHabitCounts(db);
 
   return { progress, mistakes, habits };
 }
@@ -391,6 +386,7 @@ export function addSubject(db: DatabaseSync, input: AddSubjectInput): SubjectSum
         WHERE course_code = ?`,
     ).run(name, note, textbookFile, meta?.version ?? null, code);
     logSubjectEvent(db, "subject_restored", code, { name });
+    subjectDbOf(db, code); // 绑定该科独立记忆库（停用不删库）
     return getSubject(db, code)!;
   }
 
@@ -398,6 +394,7 @@ export function addSubject(db: DatabaseSync, input: AddSubjectInput): SubjectSum
     `INSERT INTO subject (course_code, course_name, textbook_file, textbook_ver, note, updated_at)
      VALUES (?,?,?,?,?, datetime('now'))`,
   ).run(code, name, textbookFile, meta?.version ?? null, note);
+  subjectDbOf(db, code); // 新科目 = 新记忆库
   logSubjectEvent(db, "subject_added", code, { name, has_textbook: meta != null });
   return getSubject(db, code)!;
 }

@@ -1,25 +1,7 @@
 import "dotenv/config";
 import assert from "node:assert/strict";
-import { readFileSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { injectableHabits, rebuildHabitFromEvents } from "../src/memory/habit-extract.js";
-import {
-  deleteManualHabit,
-  listManualHabits,
-  listStudyWindows,
-  saveManualHabit,
-  updateManualHabit,
-  validateManualHabit,
-} from "../src/memory/habit-manual.js";
-import { loadProfile, profilePrompt } from "../src/memory/profile.js";
-import {
-  deleteResource,
-  listResources,
-  missingResources,
-  upsertResource,
-  validateResource,
-} from "../src/memory/resources.js";
 
 /**
  * 「用户自述习惯 + 资源」测试。
@@ -28,13 +10,57 @@ import {
  * 1. 自述习惯一条就注入（不被证据阈值挡掉），模型推断的仍要证据≥2
  * 2. 共用习惯（course_code=NULL）所有科目可见；科目习惯只对该科目可见
  * 3. 资源缺失要能被排期/讲解看到（missing 名单），且提示模型别编内容
+ *
+ * 习惯按科目分库后：共用习惯在 learner.db，科目习惯在 subjectDbOf(code)。
  */
-
 const DB_FILE = resolve(`data/test-manual-${process.pid}.db`);
 for (const s of ["", "-wal", "-shm"]) rmSync(DB_FILE + s, { force: true });
-const db = new DatabaseSync(DB_FILE);
-db.exec("PRAGMA foreign_keys = ON");
-db.exec(readFileSync(resolve("db/schema/learner.sql"), "utf8"));
+process.env.DB_PATH = DB_FILE;
+
+const { getLearnerDb } = await import("../src/db/index.js");
+const { injectableHabits, rebuildHabitFromEvents } = await import("../src/memory/habit-extract.js");
+const {
+  deleteManualHabit,
+  listManualHabits,
+  listStudyWindows,
+  saveManualHabit,
+  updateManualHabit,
+  validateManualHabit,
+} = await import("../src/memory/habit-manual.js");
+const { loadProfile, profilePrompt } = await import("../src/memory/profile.js");
+const { deleteResource, listResources, missingResources, upsertResource, validateResource } =
+  await import("../src/memory/resources.js");
+const { dropSubjectDbs, subjectCodes, subjectDbOf } = await import("../src/memory/subject-db.js");
+
+const db = getLearnerDb();
+const insSubject = db.prepare(
+  "INSERT OR IGNORE INTO subject (course_code, course_name) VALUES (?,?)",
+);
+insSubject.run("DS", "数据结构");
+insSubject.run("PHY2", "大学物理(B)II");
+const DS_DB = subjectDbOf(db, "DS");
+const PHY_DB = subjectDbOf(db, "PHY2");
+
+/** 所有库里来源为 user 的证据总数（自述可能落在任一科目库或通识库） */
+function countUserEvidence(): number {
+  let n = Number(
+    (
+      db.prepare("SELECT COUNT(*) c FROM habit_evidence WHERE source_type='user'").get() as {
+        c: number;
+      }
+    ).c,
+  );
+  for (const code of subjectCodes(db)) {
+    n += Number(
+      (
+        subjectDbOf(db, code)
+          .prepare("SELECT COUNT(*) c FROM habit_evidence WHERE source_type='user'")
+          .get() as { c: number }
+      ).c,
+    );
+  }
+  return n;
+}
 
 let pass = 0;
 let fail = 0;
@@ -135,9 +161,9 @@ check("能按 id 修改自述习惯的值（不是新增一条）", () => {
   assert.equal(r.value, "先看网课再做题");
   assert.equal(r.key, "数据结构");
   assert.equal(listManualHabits(db, null).filter((h) => h.key === "数据结构").length, 1);
-  const ev = db
-    .prepare("SELECT source_type, snippet FROM habit_evidence WHERE habit_id = ?")
-    .all(row!.id) as Array<{ source_type: string; snippet: string }>;
+  const ev = DS_DB.prepare(
+    "SELECT source_type, snippet FROM habit_evidence WHERE habit_id = ?",
+  ).all(row!.id) as Array<{ source_type: string; snippet: string }>;
   assert.equal(ev.length, 1, "自述证据应被替换而不是累加");
   assert.equal(ev[0]!.source_type, "user");
   assert.match(ev[0]!.snippet, /先看网课再做题/);
@@ -159,12 +185,10 @@ check("改 key 也生效；改到与另一条同键时报可读错误", () => {
 });
 
 check("不能修改模型推断的习惯", () => {
-  const r = db
-    .prepare(
-      `INSERT INTO habit (dimension,key,value,course_code,confidence,evidence_count,source)
+  const r = PHY_DB.prepare(
+    `INSERT INTO habit (dimension,key,value,course_code,confidence,evidence_count,source)
        VALUES ('attention','单次专注时长','40 分钟','PHY2',0.8,3,'model')`,
-    )
-    .run();
+  ).run();
   const modelId = Number(r.lastInsertRowid);
   assert.throws(() => updateManualHabit(db, modelId, { value: "x" }), /只能修改你自己填写/);
 });
@@ -190,22 +214,14 @@ check("能删自述习惯，且删完证据一起清掉", () => {
 check("后台重算不会删掉用户自述（回归：曾经被 DELETE FROM habit 清空）", () => {
   const before = listManualHabits(db, null);
   assert.ok(before.length > 0, "测试前置：应已有自述习惯");
-  const userEvBefore = (
-    db.prepare("SELECT COUNT(*) c FROM habit_evidence WHERE source_type='user'").get() as {
-      c: number;
-    }
-  ).c;
+  const userEvBefore = countUserEvidence();
   assert.ok(userEvBefore >= before.length);
 
   rebuildHabitFromEvents(db);
 
   const after = listManualHabits(db, null);
   assert.equal(after.length, before.length, "自述习惯被重算删掉了");
-  const userEvAfter = (
-    db.prepare("SELECT COUNT(*) c FROM habit_evidence WHERE source_type='user'").get() as {
-      c: number;
-    }
-  ).c;
+  const userEvAfter = countUserEvidence();
   assert.ok(userEvAfter >= before.length, "自述证据被重算删掉了");
 });
 
@@ -307,6 +323,7 @@ check("科目习惯与共用习惯同时出现在画像里，且标明作用域"
 });
 
 db.close();
+dropSubjectDbs();
 for (const s of ["", "-wal", "-shm"]) rmSync(DB_FILE + s, { force: true });
 
 console.log(`\n通过 ${pass} / 失败 ${fail}`);

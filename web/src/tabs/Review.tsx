@@ -205,17 +205,11 @@ export default function Review({ course, onSaved }: { course: string; onSaved: (
     <div className="page">
       <section className="panel">
         <h2>改错 / 解题</h2>
-        <p className="hint">
-          题目和你的作答都可以拍照上传。<b>不填作答就只解题、不分析错因</b>，但同样能存进错题本。
-          截图<b>直接 Ctrl+V 粘贴</b>即可，不用先点按钮；粘贴到哪一栏看下面这行提示 ——
+        <div className="row">
           <span className={`tag paste-${pasteTarget}`}>
             当前粘贴到：{pasteTarget === "question" ? "题目" : "我的答案"}
           </span>
-        </p>
-        <p className="hint">
-          作答那一栏不一定非得是答案：写<b>过程、草稿、或者直接问「这一步为什么」</b>都可以，
-          模型会先判断你写的是哪一种，再决定是批改、接着你的思路讲、还是先回答疑问。
-        </p>
+        </div>
 
         <label className="fld">
           <span>题目</span>
@@ -299,13 +293,13 @@ export default function Review({ course, onSaved }: { course: string; onSaved: (
           <button type="button" className="primary" onClick={submit} disabled={busy}>
             {busy
               ? live?.text
-                ? "生成中…（往下看）"
+                ? "生成中…"
                 : "思考中…"
               : myAnswer.trim() || answerImages.length
                 ? "开始批改"
                 : "解题"}
           </button>
-          {busy && <span className="meta">已转入后台：切到别的页面也行，回来接着看</span>}
+          {busy && <span className="meta">后台生成中</span>}
         </div>
       </section>
 
@@ -324,10 +318,6 @@ export default function Review({ course, onSaved }: { course: string; onSaved: (
             {!isGrade && tag && <span className="tag">{tag}</span>}
             {view.degraded && <span className="tag">本次未拿到结构化判定</span>}
             {job?.label === "上次结果" && <span className="tag">已从本地库恢复上次结果</span>}
-            <span className="meta">
-              {view.model} {view.ms != null ? `· ${(view.ms / 1000).toFixed(1)}s` : ""}
-              {busy ? " · 生成中" : ""}
-            </span>
           </div>
 
           <BeyondNotice
@@ -359,11 +349,7 @@ export default function Review({ course, onSaved }: { course: string; onSaved: (
           )}
 
           <h3>{isGrade ? "正确答案" : "解答与扩充解析"}</h3>
-          {view.text ? (
-            <MathText text={view.text} />
-          ) : (
-            <p className="meta">正在生成第一步…（首字通常 3-5 秒）</p>
-          )}
+          {view.text ? <MathText text={view.text} /> : <p className="meta">生成中…</p>}
 
           {grade && grade.hints.length > 0 && (
             <>
@@ -409,10 +395,7 @@ export default function Review({ course, onSaved }: { course: string; onSaved: (
           <div className="row">
             {unclassified ? (
               // 判不出属于哪门勾选科目：只作答，明确告诉用户不会入库
-              <p className="hint">
-                这道题不属于你勾选的科目：本次只作答，<b>不会存入错题本</b>。
-                如果是同一门课，先去「科目」页把它加上/勾选再重试。
-              </p>
+              <p className="hint">不属于已勾选科目，本次只作答，不存入错题本。</p>
             ) : (
               <button
                 type="button"

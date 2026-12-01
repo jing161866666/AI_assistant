@@ -189,9 +189,7 @@ export default function ImageInput({
         title="点击选择图片，或把图片拖进来，或直接 Ctrl+V 粘贴截图"
       >
         <span className="ico">🖼</span>
-        <span>
-          {label} · 点击选图 / 拖入 / <b>直接 Ctrl+V 粘贴截图</b>
-        </span>
+        <span>{label}</span>
       </button>
       <input
         ref={inputRef}
@@ -223,7 +221,7 @@ export default function ImageInput({
         </div>
       )}
 
-      {busy && <p className="imgnote">正在调用视觉模型读图（公式转 LaTeX、图形转文字描述）…</p>}
+      {busy && <p className="imgnote">识别中…</p>}
     </div>
   );
 }

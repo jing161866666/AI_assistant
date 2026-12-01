@@ -275,7 +275,8 @@ export function saveMatchResult(db: DatabaseSync, m: CourseMatch): void {
 
 /**
  * 主入口：课表课程 × 现有教材库 → 匹配结果。
- * 只有 exact / 已确认别名 会 needsConfirm=false；模型结果一律要用户点头。
+ * exact / 已确认别名 / 无歧义简称自动采用；模型兜底也在后台采用，
+ * 但保留 pending alias 留痕（可审计/后续纠正）。此功能不提供用户可见匹配面板。
  */
 export async function matchCourses(
   db: DatabaseSync,

@@ -50,11 +50,6 @@ export default function Ask({
     <div className="page">
       <section className="panel">
         <h2>问教材 / 解题</h2>
-        <p className="hint">
-          题目截图<b>直接 Ctrl+V 粘贴</b>即可，不用先点按钮。图片先交给视觉模型转录 （公式转
-          LaTeX、图形转文字描述）用于检索，
-          <b>原图本身也会交给推理模型</b>——所以即使转录有偏差，答案仍以图为准。
-        </p>
 
         <ImageInput
           kind="question"
@@ -66,7 +61,7 @@ export default function Ask({
 
         {qRestored && q.trim().length > 0 && (
           <p className="imgnote">
-            已恢复上次没发出去的输入（存在本机浏览器里）。
+            已恢复草稿
             <button
               type="button"
               className="link"
@@ -83,7 +78,7 @@ export default function Ask({
         <textarea
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          placeholder="或直接输入题目 / 疑问。图片识别后可在这里继续修改。"
+          placeholder="输入题目或疑问"
           rows={5}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit();
@@ -91,13 +86,8 @@ export default function Ask({
         />
         <div className="row">
           <button type="button" className="primary" onClick={() => submit()} disabled={busy}>
-            {busy ? "思考中…（可切页，回来还有结果）" : "提问（Ctrl+Enter）"}
+            {busy ? "思考中…" : "提问"}
           </button>
-          {res && (
-            <span className="meta">
-              {res.model} · {res.ms}ms · {res.citations.length} 条引用
-            </span>
-          )}
         </div>
 
         <div className="chips">
@@ -137,9 +127,7 @@ export default function Ask({
                     切过去
                   </button>
                 </>
-              ) : (
-                "建议先在「科目」页勾选该科目。"
-              )}
+              ) : null}
             </div>
           )}
           <BeyondNotice

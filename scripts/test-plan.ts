@@ -3,11 +3,24 @@ import assert from "node:assert/strict";
 import { readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { parseWindowKey } from "../src/memory/study-window.js";
-import {
+import type { PlanOptions } from "../src/schedule/service.js";
+
+/**
+ * 排期偏好测试：偏好时段 / 投入占比 / 当天有课没课。
+ *
+ * 用独立库，不碰 data/learner.db，也不碰 test-schedule.db。
+ * 只断言「排序、分配、标签」这三件会在代码里算的东西——内容选择属于模型，不在这里测。
+ * 习惯按科目分库后：study_window/investment 的科目习惯写在各自科目库。
+ */
+
+const DB_FILE = resolve(`data/test-plan-${process.pid}.db`);
+for (const s of ["", "-wal", "-shm"]) rmSync(DB_FILE + s, { force: true });
+process.env.DB_PATH = DB_FILE;
+
+const { parseWindowKey } = await import("../src/memory/study-window.js");
+const {
   addDays,
   loadPlanWindows,
-  type PlanOptions,
   parseInvestment,
   planStudy,
   slotSegments,
@@ -15,17 +28,9 @@ import {
   tasksForDay,
   toMin,
   weekdayOf,
-} from "../src/schedule/service.js";
+} = await import("../src/schedule/service.js");
+const { dropSubjectDbs, subjectCodes, subjectDbOf } = await import("../src/memory/subject-db.js");
 
-/**
- * 排期偏好测试：偏好时段 / 投入占比 / 当天有课没课。
- *
- * 用独立库，不碰 data/learner.db，也不碰 test-schedule.db。
- * 只断言「排序、分配、标签」这三件会在代码里算的东西——内容选择属于模型，不在这里测。
- */
-
-const DB_FILE = resolve(`data/test-plan-${process.pid}.db`);
-for (const s of ["", "-wal", "-shm"]) rmSync(DB_FILE + s, { force: true });
 const db = new DatabaseSync(DB_FILE);
 db.exec("PRAGMA foreign_keys = ON");
 db.exec(readFileSync(resolve("db/schema/learner.sql"), "utf8"));
@@ -75,10 +80,21 @@ function addClass(code: string, title: string, weekday: number, start: string, e
 }
 
 function addHabit(dimension: string, key: string, value: string, course: string | null): void {
-  db.prepare(
-    `INSERT INTO habit (dimension, key, value, course_code, confidence, evidence_count, status, source)
+  const target = course ? subjectDbOf(db, course) : db;
+  target
+    .prepare(
+      `INSERT INTO habit (dimension, key, value, course_code, confidence, evidence_count, status, source)
      VALUES (?,?,?,?,1,1,'active','manual')`,
-  ).run(dimension, key, value, course);
+    )
+    .run(dimension, key, value, course);
+}
+
+/** 清掉某类习惯：通识库 + 每个科目库都要清，否则第二次运行会读到残留 */
+function clearHabits(where: string): void {
+  db.prepare(`DELETE FROM habit WHERE course_code IS NULL AND ${where}`).run();
+  for (const code of subjectCodes(db)) {
+    subjectDbOf(db, code).prepare(`DELETE FROM habit WHERE ${where}`).run();
+  }
 }
 
 const plan = (opts: Partial<PlanOptions>): ReturnType<typeof planStudy> =>
@@ -169,7 +185,7 @@ check("有偏好时段时，排出来的块优先落在该时段", () => {
 });
 
 check("没有偏好时段时按时间顺序（回归：不改变老行为）", () => {
-  db.prepare("DELETE FROM habit WHERE dimension='study_window'").run();
+  clearHabits("dimension='study_window'");
   const tue = plan({}).filter((x) => x.date === addDays(T0, 1));
   const starts = tue.map((b) => toMin(b.start));
   assert.deepEqual(
@@ -241,7 +257,7 @@ check("有课的日子：温习合并同名课，且不超过当天一半", () =
 });
 
 check("没课且没有任何投入配置时给出兜底任务（不静默丢时间）", () => {
-  db.prepare("DELETE FROM habit WHERE dimension='investment'").run();
+  clearHabits("dimension='investment'");
   const t = tasksForDay(db, [], addDays(T0, 2), 60);
   assert.equal(t.length, 1);
   assert.equal(t[0]?.kind, "study");
@@ -272,7 +288,7 @@ check("跨午夜 / 胡写的一律返回 null，不瞎猜", () => {
 });
 
 // 一条只属于 PHY2（且用全角冒号，复刻用户库里真实的那条），一条个人共用
-db.prepare("DELETE FROM habit WHERE dimension IN ('study_window','study_time')").run();
+clearHabits("dimension IN ('study_window','study_time')");
 addHabit("study_window", "14：00-16：00", "复习物理学", "PHY2");
 addHabit("study_window", "20:00-22:00", "写代码", null);
 
@@ -329,6 +345,7 @@ check("重叠的偏好段合并，同一空档不会被消费两遍", () => {
 });
 
 db.close();
+dropSubjectDbs();
 for (const s of ["", "-wal", "-shm"]) rmSync(DB_FILE + s, { force: true });
 
 console.log(`\n通过 ${pass} / 失败 ${fail}`);

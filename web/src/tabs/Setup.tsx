@@ -57,7 +57,7 @@ export default function Setup({ onDone, onClose }: { onDone: () => void; onClose
       }
       const m = await api.matchTimetable([...new Set(r.rows.map((x) => x.title))]);
       setMatches(m.matches);
-      setMsg(`识别到 ${r.rows.length} 节课；课程代码由 qwen 判断，请核对后导入`);
+      setMsg(`识别到 ${r.rows.length} 节课；课程对应由后台自动处理`);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -70,8 +70,8 @@ export default function Setup({ onDone, onClose }: { onDone: () => void; onClose
     setBusy(true);
     setErr(null);
     try {
-      // 模型猜的对应（needsConfirm）不自动采用：只提交可直接用的
-      const usable = matches.filter((m) => m.code && !m.needsConfirm);
+      // 对应关系由后台模型自动确定，界面不再要求用户核对
+      const usable = matches.filter((m) => m.code);
       const r = await api.applyTimetable({ rows, matches: usable });
       setApplied(r);
       setMsg(
@@ -95,15 +95,9 @@ export default function Setup({ onDone, onClose }: { onDone: () => void; onClose
             </button>
           )}
         </div>
-        <p className="hint">
-          上传教务系统课表截图，或把课表文字粘进来。识别后我会：
-          <b>写进日程表</b> → <b>按课程名判断课程代码</b>（由 qwen 判断，可核对）→{" "}
-          <b>登记科目并建空库</b>。教材/课件不会凭空产生，之后放进{" "}
-          <code>课程/&lt;课程简称&gt;/</code> 再建库。
-        </p>
 
         <label className="fld">
-          <span>课表图片（截图即可，模型会先转录再解析）</span>
+          <span>课表图片</span>
           <input
             type="file"
             accept="image/*"
@@ -162,54 +156,32 @@ export default function Setup({ onDone, onClose }: { onDone: () => void; onClose
               <thead>
                 <tr>
                   <th>课程</th>
-                  <th>代码（qwen 判断）</th>
                   <th>周几</th>
                   <th>时间</th>
                   <th>地点</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r, i) => {
-                  const m = matches.find((x) => x.title === r.title);
-                  return (
-                    <tr key={`${r.title}-${r.weekday}-${r.start}-${i}`}>
-                      <td>{r.title}</td>
-                      <td>
-                        {m?.code ? (
-                          <span className="tag subj" title={m.reason}>
-                            {m.code}
-                          </span>
-                        ) : (
-                          <span className="tag" title={m?.reason}>
-                            待指定
-                          </span>
-                        )}
-                      </td>
-                      <td>周{"一二三四五六日"[r.weekday - 1]}</td>
-                      <td>
-                        {r.start}–{r.end}
-                      </td>
-                      <td>{r.location ?? "—"}</td>
-                    </tr>
-                  );
-                })}
+                {rows.map((r, i) => (
+                  <tr key={`${r.title}-${r.weekday}-${r.start}-${i}`}>
+                    <td>{r.title}</td>
+                    <td>周{"一二三四五六日"[r.weekday - 1]}</td>
+                    <td>
+                      {r.start}–{r.end}
+                    </td>
+                    <td>{r.location ?? "—"}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
-            <p className="hint">
-              「待指定」的课仍会写进日程，但暂时没有课程记忆锚点：去「科目」页手动添加即可。
-            </p>
           </div>
         )}
 
         {applied && (
           <div className="alert okbox">
             <p>
-              已写 {applied.scheduleAdded} 节日程，登记 {applied.subjects.length} 门课：
-              {applied.subjects.map((s) => `${s.name}（${s.code}）`).join("、")}
+              已写 {applied.scheduleAdded} 节日程，登记 {applied.subjects.length} 门课
             </p>
-            {applied.unmatched.length > 0 && (
-              <p className="meta">未匹配到代码：{applied.unmatched.join("、")}</p>
-            )}
             <button type="button" className="primary" onClick={onDone}>
               进入应用
             </button>

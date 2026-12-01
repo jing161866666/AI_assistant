@@ -48,6 +48,7 @@ import {
   recordAction,
   refreshHabitsFromActivity,
 } from "./memory/habit-pipeline.js";
+import { readHabitRows } from "./memory/habit-store.js";
 import {
   addAttempt,
   attachMistakeImage,
@@ -75,6 +76,7 @@ import {
   validateResource,
 } from "./memory/resources.js";
 import { formatMinute } from "./memory/study-window.js";
+import { migrateAllSubjectMemory } from "./memory/subject-db.js";
 import {
   addSubject,
   aiCandidates,
@@ -93,6 +95,17 @@ import {
   updateSubject,
 } from "./memory/subjects.js";
 import {
+  createTodo,
+  deleteTodo,
+  extractTodoDrafts,
+  getTodo,
+  listTodos,
+  resolveCourseByName,
+  setTodoDone,
+  todoPlanLines,
+  updateTodo,
+} from "./memory/todo.js";
+import {
   ask,
   askGeneral,
   CITATION_LIMIT,
@@ -108,12 +121,6 @@ import {
   type ChapterOutlineItem,
   listChapterOutline,
 } from "./rag/chapter-outline.js";
-import {
-  type CourseIntent,
-  INTENT_LABEL,
-  planCourseScope,
-  scopeSources,
-} from "./rag/course-scope.js";
 import { guardProgress } from "./rag/progress-guard.js";
 import { textbookInfo } from "./rag/search.js";
 import { reviewStream, type StreamEvent, solveStream } from "./rag/stream.js";
@@ -403,7 +410,7 @@ app.get("/api/health", async () => {
      * 排查「前端请求 404」时先看这里：如果 stream 不是 true，
      * 说明这个进程是改代码之前启动的，需要重启——不是代码没写。
      */
-    features: { stream: true, course: true, bank: true, subjects: true },
+    features: { stream: true, course: true, bank: true, subjects: true, subjectMemory: true },
   };
 });
 
@@ -623,8 +630,19 @@ app.post<{
   let source: "llm" | "rule" | "failed" = wantLlm ? "failed" : "rule";
   let dropped: Array<{ date: string; start: string; end: string; why: string }> = [];
   let model: string | null = null;
+  /** 排进了方案但没排满的 Todo：必须让用户看见"还差多少" */
+  let todoShortfall: Array<{
+    todo_id: number;
+    title: string;
+    due_date: string;
+    planned: number;
+    needed: number;
+  }> = [];
+  /** 本次排期读到的未完成 Todo 数：规则版不读 Todo，但也把数量带回去给界面提示 */
+  let todoCount = todoPlanLines(db, localToday()).count;
 
-  if (wantLlm && allowCodes.length > 0) {
+  // 有未完成 Todo 时即使还没配科目也要让模型排：任务本身可能就是全部内容
+  if (wantLlm && (allowCodes.length > 0 || todoCount > 0)) {
     // 把所有科目的画像合并成一段给模型看（习惯/进度/资源都在里面）
     const profiles = listSubjects(db)
       .filter((s) => allowCodes.includes(s.code.toUpperCase()))
@@ -641,6 +659,8 @@ app.post<{
         maxChunk: limits.maxBlockMinutes,
       });
       model = r.model;
+      todoCount = r.todoCount;
+      todoShortfall = r.todoShortfall;
       if (r.ok && r.blocks.length > 0) {
         blocks = r.blocks.map((b) => ({
           date: b.date,
@@ -652,6 +672,7 @@ app.post<{
           label: b.task || b.reason || "",
           source_kind: b.source_kind,
           source_ref: b.source_ref,
+          todo_id: b.todo_id,
         }));
         source = "llm";
       } else {
@@ -704,6 +725,10 @@ app.post<{
     model,
     /** 模型给了但被代码拒掉的块 + 原因，必须让用户看见 */
     dropped,
+    /** 本次排期读取的未完成 Todo 数（模型排期必须看过它们） */
+    todoCount,
+    /** 排进方案但总时长不够覆盖预计耗时的 Todo：界面要显示 "还差 X 分钟" */
+    todoShortfall,
     totalMinutes: blocks.reduce((s, b) => s + b.minutes, 0),
     perDayMinutes: perDay,
     limits,
@@ -2410,14 +2435,20 @@ app.get<{ Querystring: { course?: string; scope?: string } }>("/api/habits", asy
   if (!course) return;
   // scope=course：只要"属于这门课"的习惯（进度页用——共用习惯不在这里重复展示）
   const onlyCourse = req.query.scope === "course";
-  const rows = db
-    .prepare(
-      `SELECT h.*, (SELECT COUNT(*) FROM habit_evidence e WHERE e.habit_id = h.id) AS ev_rows
-       FROM habit h
-       WHERE ${onlyCourse ? "h.course_code = ?" : "(h.course_code IS NULL OR h.course_code = ?)"}
-       ORDER BY h.status, h.dimension, h.confidence DESC`,
-    )
-    .all(course.code) as unknown as Array<Record<string, unknown>>;
+  const rows = readHabitRows(db, {
+    codes: [course.code],
+    includeCommon: !onlyCourse,
+  }).map((h) => {
+    const evRows = Number(
+      (
+        h.db.prepare("SELECT COUNT(*) AS c FROM habit_evidence WHERE habit_id = ?").get(h.id) as {
+          c: number;
+        }
+      ).c,
+    );
+    const { db: _db, ...rest } = h;
+    return { ...rest, ev_rows: evRows };
+  });
   const injectable = new Set(injectableHabits(db, course.code).map((h) => h.id));
   return {
     ok: true,
@@ -2478,7 +2509,7 @@ app.post("/api/habits/rebuild", async () => ({
 
 /**
  * 用户自己填一条习惯或偏好。写 source='manual'，一条就注入（不受证据阈值限制）。
- * course 只在错题本 / 举一反三 / 进度三个界面传；其他界面不传 = 个人共用习惯。
+ * 仅当界面显式选择科目时绑定该科；不传 course = 个人共用习惯。
  */
 app.post<{
   Body: { dimension?: string; key?: string; value?: string; course?: string; context?: string };
@@ -2655,38 +2686,148 @@ app.post<{ Body: { course?: string; days?: number } }>(
   },
 );
 
-// ───────────────────────── M2：学习路径的科目范围（预检） ─────────────────────────
+// ───────────────────────── Todo 任务清单 ─────────────────────────
 /**
- * "学习路径要不要调用多科目知识库"的预检。
+ * 独立于日程的任务清单：作业/项目/事务先落这里，排期时才决定什么时候做。
  *
- * 只做判断，不生成路径：返回这次会打开哪些教材库、每科知识库是否就绪、
- * 每科自己的门控集合有几章。前端据此在生成路径前提示"DS 还没建库"，
- * 后续的完整 roadmap 生成直接复用同一个 scope（scopeSources 就是检索入参）。
+ * 分工：
+ *  - 从截图/文字认任务名、要求、截止时间 → 模型（/api/todos/extract）
+ *  - 截止时间必填、预计耗时必填、勾完成/取消完成 → 代码
+ * 模型识别不到截止时间时给 null，前端必须让用户补填后才允许保存。
  */
-app.post<{ Body: { course?: string; courses?: string[]; intent?: CourseIntent } }>(
-  "/api/roadmap/scope",
-  async (req) => {
-    const body = req.body ?? {};
-    const intent: CourseIntent = body.intent && INTENT_LABEL[body.intent] ? body.intent : "roadmap";
-    const scope = planCourseScope(db, {
-      intent,
-      course: body.course,
-      courseCodes: body.courses,
+
+app.get<{ Querystring: { course?: string; includeDone?: string } }>("/api/todos", async (req) => {
+  const course = req.query.course?.trim().toUpperCase() || null;
+  const includeDone = req.query.includeDone === "1";
+  const todos = listTodos(db, { course, includeDone });
+  const today = localToday();
+  const all = listTodos(db, { includeDone: true });
+  return {
+    ok: true,
+    today,
+    todos,
+    stats: {
+      total: all.length,
+      unfinished: all.filter((t) => t.done === 0).length,
+      done: all.filter((t) => t.done === 1).length,
+      overdue: all.filter((t) => t.done === 0 && t.due_date < today).length,
+    },
+  };
+});
+
+app.post<{
+  Body: {
+    title?: string;
+    detail?: string | null;
+    dueDate?: string;
+    estMinutes?: number;
+    /** 期望完成时段：any / morning / afternoon / evening / HH:MM-HH:MM */
+    preferWindow?: string;
+    course?: string | null;
+    artifactId?: number | null;
+    source?: "manual" | "image";
+  };
+}>("/api/todos", async (req, reply) => {
+  const b = req.body ?? {};
+  try {
+    const id = createTodo(db, {
+      title: String(b.title ?? ""),
+      detail: b.detail ?? null,
+      due_date: String(b.dueDate ?? ""),
+      est_minutes: Number(b.estMinutes),
+      prefer_window: b.preferWindow ?? "any",
+      course_code: b.course ? String(b.course).trim().toUpperCase() : null,
+      source: b.source === "image" ? "image" : "manual",
+      artifact_id: b.artifactId ?? null,
     });
-    const sources = scopeSources(db, scope);
+    return { ok: true, todo: getTodo(db, id) };
+  } catch (e) {
+    return reply.code(400).send({ ok: false, error: (e as Error).message });
+  }
+});
+
+/** 截图/文字 → Todo 草稿（不落库，用户补完截止时间与耗时再保存） */
+app.post<{ Body: { image?: string; text?: string } }>("/api/todos/extract", async (req, reply) => {
+  const image = req.body?.image;
+  let text = req.body?.text?.trim() ?? "";
+  let artifactId: number | null = null;
+  try {
+    if (!text && image) {
+      const r = await extractImage(db, image, "question");
+      text = r.text;
+      artifactId = r.artifactId;
+    }
+    if (!text) {
+      return reply.code(400).send({ ok: false, error: "请上传任务截图或粘贴任务文字" });
+    }
+    const r = await extractTodoDrafts(text, localToday());
     return {
       ok: true,
-      ...scope,
-      intentLabel: INTENT_LABEL[intent],
-      /** 实际检索入参：每个库 + 该库自己的已学章节门控（null = 该科还没设进度） */
-      retrieval: sources.map((s, i) => ({
-        code: scope.sources[i]!.code,
-        file: s.file,
-        gatedChapters: s.filter ? s.filter.size : null,
+      todos: r.todos.map((t) => ({
+        ...t,
+        course_code: resolveCourseByName(db, t.course),
       })),
+      text,
+      artifactId,
+      model: r.model,
+      ms: r.ms,
     };
+  } catch (e) {
+    return reply.code(500).send({ ok: false, error: (e as Error).message });
+  }
+});
+
+app.patch<{
+  Params: { id: string };
+  Body: {
+    done?: boolean;
+    title?: string;
+    detail?: string | null;
+    dueDate?: string;
+    estMinutes?: number;
+    preferWindow?: string;
+    course?: string | null;
+  };
+}>("/api/todos/:id", async (req, reply) => {
+  const b = req.body ?? {};
+  try {
+    const todo = updateTodo(db, Number(req.params.id), {
+      done: b.done,
+      title: b.title,
+      detail: b.detail,
+      due_date: b.dueDate,
+      est_minutes: b.estMinutes,
+      prefer_window: b.preferWindow,
+      course_code:
+        b.course === undefined ? undefined : b.course ? String(b.course).toUpperCase() : null,
+    });
+    return { ok: true, todo };
+  } catch (e) {
+    return reply.code(400).send({ ok: false, error: (e as Error).message });
+  }
+});
+
+/** 勾掉/恢复一条任务；走专门入口，避免前端拼 PATCH 体 */
+app.post<{ Params: { id: string }; Body: { done?: boolean } }>(
+  "/api/todos/:id/done",
+  async (req, reply) => {
+    try {
+      const todo = setTodoDone(db, Number(req.params.id), req.body?.done !== false);
+      return { ok: true, todo };
+    } catch (e) {
+      return reply.code(400).send({ ok: false, error: (e as Error).message });
+    }
   },
 );
+
+app.delete<{ Params: { id: string } }>("/api/todos/:id", async (req, reply) => {
+  const ok = deleteTodo(db, Number(req.params.id));
+  if (!ok) return reply.code(404).send({ ok: false, error: "任务不存在" });
+  return { ok: true };
+});
+
+// 学习路径规划已取消（2026-12）：不再提供 /api/roadmap/scope 或任何路径生成入口。
+// 教材多库检索能力（retrieveMany）仍保留在 src/rag/，但不对用户暴露"学习路径"功能。
 
 // ───────────────────────── 对话记录（持久化） ─────────────────────────
 
@@ -2741,6 +2882,22 @@ async function main(): Promise<void> {
   const host = process.env.HOST ?? "127.0.0.1";
   await app.listen({ port, host });
   app.log.info(`本机打开 http://127.0.0.1:${port}/`);
+
+  // 学习记忆物理分库：先同步教材库科目，再把共享库里的习惯/进度搬到各科自己的库。
+  // 必须早于任何画像/习惯读取，否则第一次请求会看到"习惯突然没了"。
+  try {
+    const sync = syncSubjectsFromTextbooks(db);
+    if (sync.added.length > 0)
+      app.log.info(`[subject] 自动登记教材库科目：${sync.added.join("、")}`);
+    const m = migrateAllSubjectMemory(db);
+    if (m.subjects > 0) {
+      app.log.info(
+        `[subject-db] 已迁移 ${m.subjects} 个科目的学习记忆（习惯 ${m.habits} 条 / 章节进度 ${m.chapters} 条）`,
+      );
+    }
+  } catch (e) {
+    app.log.error(`[subject-db] 学习记忆分库失败：${(e as Error).message}`);
+  }
 
   // 行为摘要 → 习惯：启动后跑一次，之后每 30 分钟一次。
   // fire-and-forget：抽取在后台排队，不挡请求；失败只记日志。

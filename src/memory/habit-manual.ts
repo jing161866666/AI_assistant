@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { HABIT_DIMENSIONS, type HabitDimension } from "./habit-extract.js";
+import { findHabitRow, habitDbFor, readHabitRows } from "./habit-store.js";
 import { parseWindowKey } from "./study-window.js";
 
 /**
@@ -60,8 +61,10 @@ export function validateManualHabit(input: ManualHabitInput): string | null {
 export function saveManualHabit(db: DatabaseSync, input: ManualHabitInput): number {
   const course = input.course_code?.trim() || null;
   const context = input.context?.trim() || null;
+  // 作用域决定落哪个库：非空 = 该科独立库，空 = learner.db 的通识习惯
+  const target = habitDbFor(db, course);
 
-  const existing = db
+  const existing = target
     .prepare(
       `SELECT id FROM habit
        WHERE dimension = ? AND key = ?
@@ -72,13 +75,15 @@ export function saveManualHabit(db: DatabaseSync, input: ManualHabitInput): numb
 
   let id: number;
   if (existing) {
-    db.prepare(
-      `UPDATE habit SET value=?, confidence=1, status='active', source='manual',
+    target
+      .prepare(
+        `UPDATE habit SET value=?, confidence=1, status='active', source='manual',
          updated_at=datetime('now') WHERE id=?`,
-    ).run(input.value.trim(), existing.id);
+      )
+      .run(input.value.trim(), existing.id);
     id = existing.id;
   } else {
-    const r = db
+    const r = target
       .prepare(
         `INSERT INTO habit
            (dimension, key, value, course_code, context, confidence, evidence_count, status, source)
@@ -89,43 +94,41 @@ export function saveManualHabit(db: DatabaseSync, input: ManualHabitInput): numb
   }
 
   // 自述也要留证据，否则界面上"你凭什么这么认为"说不清
-  db.prepare(
-    `INSERT INTO habit_evidence (habit_id, source_type, source_id, snippet, weight)
+  target
+    .prepare(
+      `INSERT INTO habit_evidence (habit_id, source_type, source_id, snippet, weight)
      VALUES (?, 'user', NULL, ?, 1.0)`,
-  ).run(id, `用户自述：${input.value.trim().slice(0, 120)}`);
+    )
+    .run(id, `用户自述：${input.value.trim().slice(0, 120)}`);
 
   return id;
 }
 
 /** 自述习惯清单（界面用）：可按科目过滤，带出共用那部分 */
 export function listManualHabits(db: DatabaseSync, course?: string | null): ManualHabitRow[] {
-  if (course) {
-    return db
-      .prepare(
-        `SELECT * FROM habit
-         WHERE source = 'manual' AND status = 'active'
-           AND (course_code IS NULL OR course_code = ?)
-         ORDER BY course_code IS NULL, dimension, updated_at DESC`,
-      )
-      .all(course) as unknown as ManualHabitRow[];
-  }
-  return db
-    .prepare(
-      `SELECT * FROM habit
-       WHERE source = 'manual' AND status = 'active'
-       ORDER BY course_code IS NULL, dimension, updated_at DESC`,
-    )
-    .all() as unknown as ManualHabitRow[];
+  const rows = readHabitRows(db, {
+    codes: course ? [course] : null,
+    includeCommon: true,
+    activeOnly: true,
+    manualOnly: true,
+  });
+  return rows
+    .sort((a, b) => {
+      // 共用（course_code=null）排前面，和以前 SQL 的 ORDER BY 一致
+      if ((a.course_code == null) !== (b.course_code == null))
+        return a.course_code == null ? -1 : 1;
+      if (a.dimension !== b.dimension) return a.dimension.localeCompare(b.dimension);
+      return (b.updated_at ?? "").localeCompare(a.updated_at ?? "");
+    })
+    .map(({ db: _db, ...r }) => r as unknown as ManualHabitRow);
 }
 
 /** 删除一条自述习惯（用户填错了） */
 export function deleteManualHabit(db: DatabaseSync, id: number): boolean {
-  const row = db.prepare("SELECT source FROM habit WHERE id = ?").get(id) as
-    | { source: string }
-    | undefined;
-  if (row?.source !== "manual") return false;
-  db.prepare("DELETE FROM habit_evidence WHERE habit_id = ?").run(id);
-  db.prepare("DELETE FROM habit WHERE id = ?").run(id);
+  const found = findHabitRow(db, id);
+  if (found?.row.source !== "manual") return false;
+  found.db.prepare("DELETE FROM habit_evidence WHERE habit_id = ?").run(id);
+  found.db.prepare("DELETE FROM habit WHERE id = ?").run(id);
   return true;
 }
 
@@ -150,8 +153,9 @@ export function updateManualHabit(
   id: number,
   patch: ManualHabitPatch,
 ): ManualHabitRow {
-  const row = db.prepare("SELECT * FROM habit WHERE id = ?").get(id) as ManualHabitRow | undefined;
-  if (!row) throw new Error(`习惯 ${id} 不存在`);
+  const found = findHabitRow(db, id);
+  if (!found) throw new Error(`习惯 ${id} 不存在`);
+  const row = found.row as unknown as ManualHabitRow;
   if (row.source !== "manual") {
     throw new Error("只能修改你自己填写的习惯；模型推断的可以「否决」");
   }
@@ -167,7 +171,42 @@ export function updateManualHabit(
   const bad = validateManualHabit(next);
   if (bad) throw new Error(bad);
 
-  const dup = db
+  // 改作用域 = 换库：先把新行写进目标库，再从旧库删掉（id 会变）
+  const target = habitDbFor(db, next.course_code ?? null);
+  if (target !== found.db) {
+    const dup = target
+      .prepare(
+        `SELECT id FROM habit
+          WHERE dimension = ? AND key = ?
+            AND COALESCE(course_code,'') = COALESCE(?,'')
+            AND COALESCE(context,'') = COALESCE(?,'')`,
+      )
+      .get(next.dimension, next.key, next.course_code ?? null, next.context ?? null) as
+      | { id: number }
+      | undefined;
+    if (dup) throw new Error(`已经有同维度同 key 的习惯（#${dup.id}），请直接改那一条`);
+    const r = target
+      .prepare(
+        `INSERT INTO habit
+           (dimension, key, value, course_code, context, confidence, evidence_count, status, source)
+         VALUES (?,?,?,?,?,1,1,'active','manual')`,
+      )
+      .run(next.dimension, next.key, next.value, next.course_code ?? null, next.context ?? null);
+    const newId = Number(r.lastInsertRowid);
+    target
+      .prepare(
+        `INSERT INTO habit_evidence (habit_id, source_type, source_id, snippet, weight)
+         VALUES (?, 'user', NULL, ?, 1.0)`,
+      )
+      .run(newId, `用户自述：${next.value.slice(0, 120)}`);
+    found.db.prepare("DELETE FROM habit_evidence WHERE habit_id = ?").run(id);
+    found.db.prepare("DELETE FROM habit WHERE id = ?").run(id);
+    return target
+      .prepare("SELECT * FROM habit WHERE id = ?")
+      .get(newId) as unknown as ManualHabitRow;
+  }
+
+  const dup = target
     .prepare(
       `SELECT id FROM habit
         WHERE id <> ? AND dimension = ? AND key = ?
@@ -181,22 +220,26 @@ export function updateManualHabit(
     throw new Error(`已经有同维度同 key 的习惯（#${dup.id}），请直接改那一条`);
   }
 
-  db.prepare(
-    `UPDATE habit
+  target
+    .prepare(
+      `UPDATE habit
         SET dimension = ?, key = ?, value = ?, course_code = ?, context = ?,
             confidence = 1, status = 'active', source = 'manual',
             updated_at = datetime('now')
       WHERE id = ?`,
-  ).run(next.dimension, next.key, next.value, next.course_code ?? null, next.context ?? null, id);
+    )
+    .run(next.dimension, next.key, next.value, next.course_code ?? null, next.context ?? null, id);
 
   // 自述证据跟着改：界面上"你凭什么这么说我"要能对上新内容
-  db.prepare("DELETE FROM habit_evidence WHERE habit_id = ? AND source_type = 'user'").run(id);
-  db.prepare(
-    `INSERT INTO habit_evidence (habit_id, source_type, source_id, snippet, weight)
+  target.prepare("DELETE FROM habit_evidence WHERE habit_id = ? AND source_type = 'user'").run(id);
+  target
+    .prepare(
+      `INSERT INTO habit_evidence (habit_id, source_type, source_id, snippet, weight)
      VALUES (?, 'user', NULL, ?, 1.0)`,
-  ).run(id, `用户自述：${next.value.slice(0, 120)}`);
+    )
+    .run(id, `用户自述：${next.value.slice(0, 120)}`);
 
-  return db.prepare("SELECT * FROM habit WHERE id = ?").get(id) as unknown as ManualHabitRow;
+  return target.prepare("SELECT * FROM habit WHERE id = ?").get(id) as unknown as ManualHabitRow;
 }
 
 /** 偏好时段（日程排期要读它）：返回按开始时间排序的窗口 */
@@ -217,21 +260,12 @@ export interface StudyWindow {
  * - 不传：返回全部（含各科目专属），界面据此显示「仅 XX」，不隐藏只看得到共用的假象。
  */
 export function listStudyWindows(db: DatabaseSync, course?: string | null): StudyWindow[] {
-  const only = course?.trim().toUpperCase() || null;
-  const rows = db
-    .prepare(
-      `SELECT id, key, value, course_code, source FROM habit
-       WHERE dimension IN ('study_window','study_time') AND status='active'
-         ${only ? "AND (course_code IS NULL OR UPPER(course_code) = ?)" : ""}
-       ORDER BY key`,
-    )
-    .all(...(only ? [only] : [])) as unknown as Array<{
-    id: number;
-    key: string;
-    value: string;
-    course_code: string | null;
-    source: string;
-  }>;
+  const rows = readHabitRows(db, {
+    codes: course ? [course] : null,
+    includeCommon: true,
+    activeOnly: true,
+    dimensions: ["study_window", "study_time"],
+  }).sort((a, b) => a.key.localeCompare(b.key));
 
   // key 的写法交给 parseWindowKey 归一化：全角冒号、时段:21-24、21点-23点 都能认
   return rows.map((r) => {

@@ -44,6 +44,8 @@ const MIGRATIONS: ColumnSpec[] = [
   { table: "subject", column: "ai_enabled", ddl: "INTEGER NOT NULL DEFAULT 0" },
   // 错题按科目归类展示需要稳定的科目列；老库可能没有（schema 只对新库生效）
   { table: "mistake", column: "course_code", ddl: "TEXT" },
+  // Todo：期望完成时段（any / morning / afternoon / evening / HH:MM-HH:MM）
+  { table: "todo", column: "prefer_window", ddl: "TEXT NOT NULL DEFAULT 'any'" },
 ];
 
 /**

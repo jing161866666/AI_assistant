@@ -3,14 +3,6 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { getTurn, listTurns, saveTurn } from "../src/memory/conversation.js";
-import {
-  buildActivityDigest,
-  drain,
-  enqueueHabitExtraction,
-  habitQueueState,
-  setHabitExtractor,
-} from "../src/memory/habit-pipeline.js";
 
 /**
  * 持久化层测试：对话落库 + 习惯流水线排队/去重。
@@ -22,6 +14,12 @@ import {
 // 每次跑用独立文件：避免上一次失败留下的数据把断言搞坏（也别和别的套件抢同一个库）
 const DB_FILE = resolve(`data/test-persist-${process.pid}.db`);
 for (const suffix of ["", "-wal", "-shm"]) rmSync(DB_FILE + suffix, { force: true });
+process.env.DB_PATH = DB_FILE;
+
+const { getTurn, listTurns, saveTurn } = await import("../src/memory/conversation.js");
+const { buildActivityDigest, drain, enqueueHabitExtraction, habitQueueState, setHabitExtractor } =
+  await import("../src/memory/habit-pipeline.js");
+const { dropSubjectDbs, subjectDbOf } = await import("../src/memory/subject-db.js");
 
 const db = new DatabaseSync(DB_FILE);
 db.exec("PRAGMA foreign_keys = ON");
@@ -227,9 +225,11 @@ await check("有做题/错题/日程时摘要包含对应事实", () => {
   db.prepare(
     "INSERT INTO schedule (title, category, course_code, weekday) VALUES ('大学物理','academic','PHY2',3)",
   ).run();
-  db.prepare(
-    "INSERT INTO chapter_progress (course_code, chapter_no, status) VALUES ('PHY2',11,'done')",
-  ).run();
+  subjectDbOf(db, "PHY2")
+    .prepare(
+      "INSERT INTO chapter_progress (course_code, chapter_no, status) VALUES ('PHY2',11,'done')",
+    )
+    .run();
 
   const d = buildActivityDigest(db, "PHY2");
   assert.equal(d.empty, false);
@@ -240,6 +240,7 @@ await check("有做题/错题/日程时摘要包含对应事实", () => {
 });
 
 db.close();
+dropSubjectDbs();
 for (const suffix of ["", "-wal", "-shm"]) {
   if (existsSync(DB_FILE + suffix)) rmSync(DB_FILE + suffix, { force: true });
 }

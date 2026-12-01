@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { readHabitRows } from "../memory/habit-store.js";
 import { parseWindowKey } from "../memory/study-window.js";
 import type {
   CapacityRow,
@@ -537,23 +538,15 @@ export function parseInvestment(value: string): number | null {
  */
 export function loadPlanWindows(db: DatabaseSync, courses?: string[] | null): PlanWindow[] {
   const only = [...new Set((courses ?? []).map((c) => c.trim().toUpperCase()).filter(Boolean))];
-  const rows = db
-    .prepare(
-      `SELECT key, value, course_code, source FROM habit
-       WHERE dimension IN ('study_window','study_time') AND status='active'
-         ${
-           only.length > 0
-             ? `AND (course_code IS NULL OR UPPER(course_code) IN (${only.map(() => "?").join(",")}))`
-             : ""
-         }
-       ORDER BY source='manual' DESC, key`,
-    )
-    .all(...only) as unknown as Array<{
-    key: string;
-    value: string;
-    course_code: string | null;
-    source: string;
-  }>;
+  const rows = readHabitRows(db, {
+    codes: only.length > 0 ? only : null,
+    includeCommon: true,
+    activeOnly: true,
+    dimensions: ["study_window", "study_time"],
+  }).sort((a, b) => {
+    if (a.source !== b.source) return a.source === "manual" ? -1 : 1;
+    return a.key.localeCompare(b.key);
+  });
 
   const out: PlanWindow[] = [];
   for (const r of rows) {
@@ -567,12 +560,12 @@ export function loadPlanWindows(db: DatabaseSync, courses?: string[] | null): Pl
 
 /** 读课下投入占比：按科目存（跟着该科目进度一起），0 = 水课不排 */
 export function loadPlanWeights(db: DatabaseSync, only?: string[]): PlanWeight[] {
-  const rows = db
-    .prepare(
-      `SELECT key, value, course_code FROM habit
-       WHERE dimension = 'investment' AND status='active'`,
-    )
-    .all() as unknown as Array<{ key: string; value: string; course_code: string | null }>;
+  const rows = readHabitRows(db, {
+    codes: only && only.length > 0 ? only : null,
+    includeCommon: true,
+    activeOnly: true,
+    dimensions: ["investment"],
+  });
 
   const out: PlanWeight[] = [];
   for (const r of rows) {

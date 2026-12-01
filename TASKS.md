@@ -161,17 +161,21 @@
   仍在工作区未提交：L1 检索硬闸与 `filter` 串联（`src/rag/search.ts`、`answer.ts`、`progress-guard.ts`）、
   前端科目选择器、`scripts/test-m2.ts` 断言更新。
   **新增（多科目框架）**：科目注册表 `subject`（加/停用科目、教材库自动登记）、进度按科目总览、
-  错题本按科目归类、学习路径的科目范围判断（`planCourseScope` + `/api/roadmap/scope`）、
-  AI 辅助科目勾选（候选来自课程表、`subject.ai_enabled`）、qwen 科目分流（`subject_guess` + 白名单校验）、
-  前端「科目」页 + 进度科目卡片；`npm run test:subjects` 39 项断言。
+  错题本按科目归类、AI 辅助科目勾选（候选来自课程表、`subject.ai_enabled`）、qwen 科目分流（`subject_guess` + 白名单校验）、
+  前端「科目」页 + 进度科目卡片；`npm run test:subjects` 44 项断言。
   **新增（课程资料与首次设置）**：`课程/<简称>/` 资料约定、`build:course` 通用建库（按 §小节号切章）、
   `fetch:materials` 按 `下载.json` 批量下载、课表图片/文字 → 日程 + 科目 + 空库（`/api/timetable/*`）、
   首次设置向导；`npm run test:course` 12 项断言。**概率库已建**：`course-prob.db`，10 章 / 345 片。
-  **未开始**：举一反三、学习路径规划（只有范围判断，没有生成/排期）、完成度门禁、记忆物理分库（`subject.learner_file` 已预留）、知识点级归类（需大纲）。
+  **新增（Todo 任务清单，2026-12）**：任务截图/文字 → 模型提取任务名/要求/截止时间，截止时间与预计耗时必填，
+  勾完成后不再排期；`buildPlanContext()` 每次排期都注入未完成 Todo；`npm run test:todo` 14 项断言。
+  **已取消**：学习路径规划（生成/范围预检/入口全部移除，`src/rag/course-scope.ts` 已删）。
+  **已完成（2026-12）**：**记忆物理分库**——习惯/章节进度/知识点进度按科目落到 `data/learners/<learner>-<code>.db`，
+  通识习惯留在 learner.db；启动时自动迁移老库并备份（`src/memory/subject-db.ts`，`npm run test:subject-db`）。
+  **未开始**：举一反三、完成度门禁、教师端反馈（暂留空）、知识点级归类（需大纲）。
 - **M3**：未开始。
 
 > ⚠ 先收口：`6a42fe6` 的 `server.ts` 已调用带 `filter` 的签名，而实现还在工作区里没提交——
 > 单独 checkout 该提交做类型检查会失败。先把上面那批改动提交掉，再开新任务。
 
-下一步：提交收口 → 按 `M2.md` 第九节的顺序做「举一反三 → 完成度门禁 → 学习路径」；
-同时用「连续 7 天真实使用」补 M1 的价值证据。M3 的代码等老师点头再动。
+下一步：按 `M2.md` 剩余顺序做「举一反三 → 完成度门禁」；学习路径规划已按用户要求取消，
+教师端反馈暂留空。同时用「连续 7 天真实使用」补 M1 的价值证据。

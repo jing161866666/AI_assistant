@@ -230,33 +230,37 @@ export default function Schedule({
       const r = await api.plan(data.week, perDay, limits, mode);
       setPlan(r.blocks);
       setLimits(r.limits);
-      const src =
-        r.source === "llm"
-          ? `${r.model ?? "模型"} 规划`
-          : r.source === "rule"
-            ? "规则版"
-            : "模型未排出";
       const dropped = r.dropped?.length ?? 0;
+      /** 模型排期前读了几条未完成 Todo：0 或没读过时要让用户知道 */
+      const todoNote =
+        r.todoCount && r.todoCount > 0 ? ` 已读取 ${r.todoCount} 条未完成任务，优先排进空档。` : "";
+      const shortNote =
+        r.todoShortfall && r.todoShortfall.length > 0
+          ? ` ⚠ 未排满：${r.todoShortfall
+              .map((s) => `「${s.title}」还差 ${s.needed - s.planned} 分钟`)
+              .join("；")}。`
+          : "";
       if (r.source === "failed") {
         setNotice(
-          "模型这次没排出可用方案（超时或被拒）。可以点「让 qwen 排一版」重试，" +
-            "或点「规则版」看兜底安排——它只是兜底，不代表模型意见。" +
-            (dropped > 0 ? ` 被拒 ${dropped} 条。` : ""),
+          "模型未排出可用方案" +
+            (dropped > 0 ? ` · 拒收 ${dropped} 条` : "") +
+            todoNote +
+            shortNote,
         );
         return;
       }
       setNotice(
         r.blocks.length === 0
-          ? "这周排不出学习块：被假期、正课或偏好限制占满了。"
-          : `（${src}）建议 ${r.blocks.length} 个块，合计 ${durationLabel(r.totalMinutes)}` +
-              `（单次≤${r.limits.maxBlockMinutes} 分钟，块间休息≤${r.limits.maxBreakMinutes} 分钟）。` +
+          ? `这周排不出学习块。${todoNote}${shortNote}`
+          : `建议 ${r.blocks.length} 个块，合计 ${durationLabel(r.totalMinutes)}` +
+              todoNote +
+              shortNote +
               (dropped > 0
-                ? ` 有 ${dropped} 条建议被拒：${(r.dropped ?? [])
+                ? ` · 拒收 ${dropped} 条：${(r.dropped ?? [])
                     .slice(0, 2)
                     .map((d) => `${d.date} ${d.start}：${d.why}`)
-                    .join("；")}${dropped > 2 ? "…" : ""}。`
-                : "") +
-              " 点「保存到日程」才会写进去。",
+                    .join("；")}${dropped > 2 ? "…" : ""}`
+                : ""),
       );
     } catch (e) {
       setNotice(`排期失败：${(e as Error).message}`);
@@ -473,7 +477,7 @@ export default function Schedule({
             {planning ? "排期中…（qwen 在排）" : "让 qwen 排一版"}
           </button>
           <button type="button" onClick={() => void runPlan("rule")} disabled={planning}>
-            规则版（不用模型）
+            规则版
           </button>
           {plan && plan.length > 0 && (
             <>
@@ -723,11 +727,11 @@ export default function Schedule({
               </button>
             </div>
 
-            <p className="formhint">
-              {draftRestored && <b>已恢复上次没保存的草稿。</b>}
-              这里改的是整条日程（每周重复的会一起生效）。单次调课/停课请用
-              <code>schedule_exception</code>，别改系列。点「取消」会丢弃这份草稿。
-            </p>
+            {draftRestored && (
+              <p className="formhint">
+                <b>已恢复上次没保存的草稿。</b>
+              </p>
+            )}
           </div>
         </div>
       )}

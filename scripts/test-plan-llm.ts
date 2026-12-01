@@ -56,6 +56,7 @@ const blk = (b: Partial<ProposedBlock>): ProposedBlock => ({
   source_kind: "none",
   source_ref: "",
   reason: "当天有课",
+  todo_id: null,
   ...b,
 });
 

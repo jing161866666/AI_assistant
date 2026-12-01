@@ -127,12 +127,17 @@ export interface PlanBlock {
   source_kind?: "existing" | "ai_generated" | "reference_book" | "none";
   /** 具体材料名与位置 */
   source_ref?: string;
+  /** 这条块对应哪条 Todo（清单里的 #编号） */
+  todo_id?: number | null;
 }
 
+/** 本次排期读取的未完成 Todo 数 */
 export interface PlanResponse {
   blocks: PlanBlock[];
   totalMinutes: number;
   perDayMinutes: number;
+  /** 本次排期读取的未完成 Todo 数（0 = 没有任务或都做完了） */
+  todoCount?: number;
   /** 本次排期实际使用的上限（单次学习 / 单次休息） */
   limits: StudyLimits;
   /** llm = 模型方案；rule = 用户主动要的规则版；failed = 模型没排出来（不冒充规则版） */
@@ -140,6 +145,14 @@ export interface PlanResponse {
   model?: string | null;
   /** 模型给了但被代码拒掉的块与原因 */
   dropped?: Array<{ date: string; start: string; end: string; why: string }>;
+  /** 排进了方案但总时长不够覆盖预计耗时的 Todo（界面必须提示还差多少） */
+  todoShortfall?: Array<{
+    todo_id: number;
+    title: string;
+    due_date: string;
+    planned: number;
+    needed: number;
+  }>;
   /** 这次排期用到的偏好（偏好时段 / 投入占比），用来解释"为什么排在这儿" */
   preferences?: {
     windows: Array<{
@@ -241,26 +254,6 @@ export interface CourseResource {
   source: string;
 }
 
-/** 课表课名 → 教材库 的匹配结果（三档来源 + 是否需要用户确认） */
-export interface CourseMatchRow {
-  name: string;
-  code: string | null;
-  tier: "exact" | "alias" | "short" | "model" | "none";
-  confidence: number;
-  reason: string;
-  needs_confirm: boolean;
-  ai_enabled: boolean;
-  library: {
-    code: string;
-    name: string;
-    file: string;
-    chunks: number;
-    chapters: number;
-    chapter_nos: number;
-    level: "L2" | "L3";
-  } | null;
-}
-
 /** 科目注册表里的一门课 + 该科目的记忆概况（进度/错题/习惯） */
 export interface SubjectSummary {
   code: string;
@@ -343,30 +336,6 @@ export interface SubjectRoute {
   /** true = 判成了别的科目 */
   mismatch: boolean;
   reason: string;
-}
-
-/** 学习路径的科目范围预检结果（要不要调用多科目知识库） */
-export interface CourseScopeResponse {
-  ok: boolean;
-  intent: string;
-  intentLabel: string;
-  multiSubject: boolean;
-  blocked: boolean;
-  reason: string;
-  warnings: string[];
-  sources: Array<{ code: string; name: string; file: string; chapters: number }>;
-  subjects: Array<{
-    code: string;
-    name: string;
-    registered: boolean;
-    status: "ready" | "no-textbook" | "unregistered";
-    file: string | null;
-    chapters: number;
-    maxChapterNo: number | null;
-    gaps: number[];
-    note: string | null;
-  }>;
-  retrieval: Array<{ code: string; file: string; gatedChapters: number | null }>;
 }
 
 export interface AskResponse {
@@ -491,6 +460,42 @@ export interface MistakeStats {
   total: number;
   unresolved: number;
   byErrorType: Array<{ error_type: string; n: number }>;
+}
+
+/** 一条 Todo 任务（截止时间与预计耗时必填） */
+export interface Todo {
+  id: number;
+  course_code: string | null;
+  title: string;
+  detail: string | null;
+  /** YYYY-MM-DD */
+  due_date: string;
+  est_minutes: number;
+  /** 期望完成时段：any / morning / afternoon / evening / HH:MM-HH:MM */
+  prefer_window: string;
+  done: number;
+  done_at: string | null;
+  source: string;
+  artifact_id: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 模型从截图/文字里认出的任务草稿（due_date 为 null = 需用户补填） */
+export interface TodoDraft {
+  title: string;
+  detail: string | null;
+  due_date: string | null;
+  course: string | null;
+  /** 已由后端把模型给的课程名对到科目代码；null = 未归类 */
+  course_code?: string | null;
+}
+
+export interface TodoStats {
+  total: number;
+  unfinished: number;
+  done: number;
+  overdue: number;
 }
 
 export const CATEGORY_LABEL: Record<string, string> = {

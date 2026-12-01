@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { llm } from "../llm/client.js";
 import { getLlmConfig } from "../llm/models.js";
+import { preferWindowLabel, preferWindowRange, todoPlanLines } from "../memory/todo.js";
 import {
   addDays,
   busyIntervalsOf,
@@ -54,6 +55,8 @@ export const proposedBlockSchema = z.object({
   /** 具体材料名：网课名+第几讲 / 教辅名+章节 / 建议的书名 */
   source_ref: z.string().catch(""),
   reason: z.string().catch(""),
+  /** 这条块对应哪条 Todo（清单里的 #编号）；不是 Todo 时为 null */
+  todo_id: z.number().int().nullable().catch(null),
 });
 
 export const planProposalSchema = z.object({
@@ -87,6 +90,8 @@ export interface AcceptedBlock {
   /** 具体材料名与位置 */
   source_ref: string;
   reason: string;
+  /** 对应 Todo id；null = 不是清单任务 */
+  todo_id: number | null;
 }
 
 export interface RejectedBlock {
@@ -94,9 +99,20 @@ export interface RejectedBlock {
   why: string;
 }
 
+/** 已排进方案、但总时长不够覆盖预计耗时的 Todo */
+export interface TodoShortfall {
+  todo_id: number;
+  title: string;
+  due_date: string;
+  planned: number;
+  needed: number;
+}
+
 export interface GuardResult {
   accepted: AcceptedBlock[];
   rejected: RejectedBlock[];
+  /** 排了但没排满的 Todo：必须让用户看见，不能假装完成 */
+  todoShortfall: TodoShortfall[];
 }
 
 /**
@@ -138,12 +154,57 @@ export function validateProposal(
   const accepted: AcceptedBlock[] = [];
   const rejected: RejectedBlock[] = [];
 
+  /** 未完成 Todo：截止日与期望时段都是硬约束，代码必须自己判，不能只信提示词 */
+  const todoRows = db
+    .prepare(
+      `SELECT id, title, course_code, due_date, est_minutes, prefer_window
+       FROM todo WHERE done = 0`,
+    )
+    .all() as unknown as Array<{
+    id: number;
+    title: string;
+    course_code: string | null;
+    due_date: string;
+    est_minutes: number;
+    prefer_window: string;
+  }>;
+  const todoMap = new Map(todoRows.map((t) => [t.id, t]));
+  /** 每条 Todo 被排进方案的总分钟数，用于判断"排了但没排满" */
+  const plannedByTodo = new Map<number, number>();
+
   // 按时间顺序处理，先到先得（后到的重叠块被拒）
   const sorted = [...proposal].sort((a, b) =>
     a.date === b.date ? a.start.localeCompare(b.start) : a.date.localeCompare(b.date),
   );
 
+  /**
+   * Todo 块超过单次上限时由代码切开，而不是整块丢掉。
+   * 实测模型会写「18:00-19:30 做 90 分钟实验报告」，而单次上限 60——
+   * 这是纯算术拆分（同一段连续时间），不该让用户为模型的加法失误买单。
+   * 切出来的每一块仍然逐条过后面的全部硬约束。
+   */
+  const expanded: ProposedBlock[] = [];
   for (const b of sorted) {
+    if (b.todo_id != null && /^\d{2}:\d{2}$/.test(b.start) && /^\d{2}:\d{2}$/.test(b.end)) {
+      const total = toMin(b.end) - toMin(b.start);
+      if (total > opts.maxChunk + tol) {
+        const n = Math.ceil(total / opts.maxChunk);
+        const base = Math.floor(total / n);
+        if (base >= opts.minChunk) {
+          let cur = toMin(b.start);
+          for (let i = 0; i < n; i++) {
+            const len = i === n - 1 ? toMin(b.end) - cur : base;
+            expanded.push({ ...b, start: toTime(cur), end: toTime(cur + len) });
+            cur += len;
+          }
+          continue;
+        }
+      }
+    }
+    expanded.push(b);
+  }
+
+  for (const b of expanded) {
     if (!b.date || !b.start || !b.end) {
       rejected.push({ block: b, why: "日期或时间格式不对（要 YYYY-MM-DD / HH:MM）" });
       continue;
@@ -167,6 +228,50 @@ export function validateProposal(
       rejected.push({ block: b, why: `${minutes} 分钟超过单次上限 ${opts.maxChunk} 分钟` });
       continue;
     }
+
+    /**
+     * Todo 的两条硬约束（用户明确要求）：
+     *   1) 必须在截止日**之前**完成——排在截止日当天也算违约；
+     *   2) 必须排进用户写的"期望时段"里。
+     * 模型可能忽略提示词，所以这里必须逐条校验并给出可读原因。
+     */
+    const todo = b.todo_id == null ? null : todoMap.get(b.todo_id);
+    if (b.todo_id != null && !todo) {
+      rejected.push({
+        block: b,
+        why: `清单里没有 #${b.todo_id} 这条未完成任务（可能已完成、已删除，或编号写错）`,
+      });
+      continue;
+    }
+    if (todo) {
+      if (b.date >= todo.due_date) {
+        rejected.push({
+          block: b,
+          why: `「${todo.title}」截止 ${todo.due_date}，必须在截止日之前完成；排在 ${b.date} 已经来不及`,
+        });
+        continue;
+      }
+      const range = preferWindowRange(todo.prefer_window);
+      if (range && (s < range.start || e > range.end)) {
+        rejected.push({
+          block: b,
+          why: `「${todo.title}」期望在 ${preferWindowLabel(todo.prefer_window)} 完成，${b.start}-${b.end} 不在这个时段`,
+        });
+        continue;
+      }
+      if (
+        todo.course_code &&
+        b.course_code &&
+        b.course_code.toUpperCase() !== todo.course_code.toUpperCase()
+      ) {
+        rejected.push({
+          block: b,
+          why: `「${todo.title}」属于 ${todo.course_code}，不能排成 ${b.course_code}`,
+        });
+        continue;
+      }
+    }
+    const courseCode = b.course_code ?? todo?.course_code ?? null;
 
     // 撞课/撞已锁定的安排
     const busy = busyIntervalsOf(occs, b.date);
@@ -230,16 +335,35 @@ export function validateProposal(
       start: toTime(s),
       end: toTime(e),
       minutes,
-      course_code: b.course_code,
+      course_code: courseCode,
       kind: b.kind,
       task: b.task,
       source_kind: inferSourceKind(db, b.task, b.source_ref, b.source_kind),
       source_ref: b.source_ref,
       reason: b.reason,
+      todo_id: b.todo_id ?? null,
     });
+    if (todo) plannedByTodo.set(todo.id, (plannedByTodo.get(todo.id) ?? 0) + minutes);
   }
 
-  return { accepted, rejected };
+  /** 排进方案但总时长不够：不能说"完成了"，要让用户知道还差多少 */
+  const todoShortfall: TodoShortfall[] = [];
+  for (const t of todoRows) {
+    // 截止日超出本次排期区间的任务，不要求这周就排；区间内到期/已过期的必须交代
+    if (t.due_date > opts.to) continue;
+    const planned = plannedByTodo.get(t.id) ?? 0;
+    if (planned < t.est_minutes) {
+      todoShortfall.push({
+        todo_id: t.id,
+        title: t.title,
+        due_date: t.due_date,
+        planned,
+        needed: t.est_minutes,
+      });
+    }
+  }
+
+  return { accepted, rejected, todoShortfall };
 }
 
 const SYSTEM = `你在给一个大学生排本周的学习日程。只输出 JSON。
@@ -267,9 +391,22 @@ const SYSTEM = `你在给一个大学生排本周的学习日程。只输出 JSO
 11. **【不能学习的时段】一块都不许排**：用户明确说了那段时间不想学（午休、晚饭、通勤、洗漱）。
     这些时段已经从【空闲时段】里扣掉了；你如果仍把块放进去，代码会拒收并回你原因。
     与其挤进这些时段，不如当天少排一块，并在 reason 里写"剩下的时间属于休息"。
+12. **【未完成 Todo】必须优先安排**：按截止日从早到晚处理。
+    - **Todo 优先于一切复习/网课**：当天时间不够时先砍 review/netcourse 块，
+      不许为了排复习把 Todo 挤掉；每个 Todo 都要在截止日前排够预计耗时。
+    - 每块必须带 todo_id（就是清单里的 #编号，如 #2）。不是 Todo 的块写 null。
+    - **截止日之前必须完成**：所有相关块的 date 必须**严格早于** due_date；
+      排在截止日当天算违约，代码会拒收。
+    - **必须放进"期望时段"**：清单里写了「期望时段 晚上 18:00-24:00」就只能在 18 点后开始；
+      写「上午」就只能 06:00-12:00 内。代码会按区间拒收，不要试探。
+    - 预计耗时超过单块上限时**自己拆成相邻两块**（如 90 分钟 → 45+45），
+      不要写一块超长块（代码虽然会帮你切，但你自己排更可控）。
+    - 截止前可用空档不够时，宁可少排并在 reason 里写清「差 X 分钟，建议提前开始或改截止日」，
+      也不许排到截止日当天或期望时段之外。
+    - Todo 全部排完后，剩余空档再按投入占比安排复习/做题/网课。
 
 输出格式：
-{"plan":[{"date":"2026-10-28","start":"19:00","end":"20:00","course_code":"DS","kind":"review","task":"温习第 4 章：二叉树的遍历","reason":"当天有数据结构课，且 19-20 点是你偏好的时段"}]}
+{"plan":[{"date":"2026-10-28","start":"19:00","end":"20:00","course_code":"DS","kind":"practice","todo_id":2,"task":"物理实验报告：数据处理","reason":"任务 #2 截止 10-30，期望晚上；今天 19-20 有空档"}]}
 task 要具体到学什么（章节/题型），不要写"学习"两个字。`;
 
 export interface BuildContextInput {
@@ -285,7 +422,7 @@ export interface BuildContextInput {
 export function buildPlanContext(
   db: DatabaseSync,
   input: BuildContextInput,
-): { text: string; days: string[] } {
+): { text: string; days: string[]; todoCount: number } {
   const occs = expandOccurrences(db, input.from, input.to);
   const lines: string[] = [
     `排期区间：${input.from} ~ ${input.to}；每天最多 ${input.perDayMinutes} 分钟；` +
@@ -337,6 +474,47 @@ export function buildPlanContext(
       "【可用学习材料】暂无（没有网课/教辅登记）→ 只能用 source_kind=ai_generated 或 reference_book",
     );
   }
+  // 未完成 Todo 必须让模型看见：这是"这周到底要交什么"的硬输入，
+  // 只在提示词里写"记得看看作业"是不够的。
+  const today = localToday();
+  const todo = todoPlanLines(db, today);
+  if (todo.total > 0) {
+    lines.push(
+      "",
+      `【未完成 Todo（共 ${todo.total} 条，按截止日从早到晚；必须优先排）】`,
+      ...todo.lines,
+    );
+    if (todo.total > todo.count) {
+      lines.push(`（只列出最近 ${todo.count} 条，其余 ${todo.total - todo.count} 条未展示）`);
+    }
+
+    /**
+     * 把"截止前到底还有多少可用时间"直接算给模型：
+     * 只列截止日说明不了能不能按时完成，模型容易把任务排到截止日当天。
+     * 可用分钟数按**期望时段**裁剪，模型据此决定拆块或说明排不下。
+     */
+    const avail: string[] = [];
+    for (const t of todo.rows) {
+      const range = preferWindowRange(t.prefer_window);
+      let free = 0;
+      for (let d = input.from; d <= input.to && d < t.due_date; d = addDays(d, 1)) {
+        for (const slot of freeSlotsOn(db, occs, d, { minMinutes: input.minChunk })) {
+          if (slot.penalty !== 0) continue;
+          const a = Math.max(toMin(slot.start), range?.start ?? 0);
+          const b2 = Math.min(toMin(slot.end), range?.end ?? 24 * 60);
+          if (b2 > a) free += b2 - a;
+        }
+      }
+      avail.push(
+        `- #${t.id} ${t.title}：截止 ${t.due_date}，期望 ${preferWindowLabel(t.prefer_window)}；` +
+          `截止前可用 ${free} 分钟 / 需要 ${t.est_minutes} 分钟` +
+          (free < t.est_minutes ? " ⚠ 排不下：建议提前开始或缩小任务，不许排到截止日当天" : ""),
+      );
+    }
+    lines.push("", "【截止前可用空档（代码计算，按这个判断能不能按时完成）】", ...avail);
+  } else {
+    lines.push("", "【未完成 Todo】暂无");
+  }
 
   // 「不想学」的时段要**明说**，不能只靠"空档里没有这段"让模型自己猜。
   // 只隐去空档时，模型会以为是课、也可能把相邻空档硬凑成跨过午休的长块。
@@ -366,7 +544,14 @@ export function buildPlanContext(
         `空档 ${free.length > 0 ? free.join("、") : "无"}`,
     );
   }
-  return { text: lines.join("\n"), days };
+  return { text: lines.join("\n"), days, todoCount: todo.count };
+}
+
+/** 本机今天（与 server 的 localToday 同口径，避免 UTC 差一天） */
+function localToday(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
 export type PlanProposer = (context: string) => Promise<ProposedBlock[]>;
@@ -501,6 +686,11 @@ export function setPlanProposer(fn: PlanProposer): void {
   proposer = fn;
 }
 
+/** 测试收尾：恢复真实模型调用（避免注入的空函数留在进程里） */
+export function resetPlanProposer(): void {
+  proposer = defaultProposer;
+}
+
 export interface LlmPlanResult {
   /** 通过硬约束的块（可直接展示/保存） */
   blocks: AcceptedBlock[];
@@ -509,6 +699,10 @@ export interface LlmPlanResult {
   /** 模型是否给了方案（false = 调用失败或格式不对，调用方应回退规则版） */
   ok: boolean;
   model: string;
+  /** 本次排期读到的未完成 Todo 数（0 = 没有 Todo，或全做完了） */
+  todoCount: number;
+  /** 排进了方案、但总时长不够覆盖预计耗时的 Todo（要提示用户） */
+  todoShortfall: TodoShortfall[];
 }
 
 /** 让模型排一版，再用代码校验 */
@@ -516,38 +710,76 @@ export async function proposePlanWithLlm(
   db: DatabaseSync,
   input: BuildContextInput,
 ): Promise<LlmPlanResult> {
-  const { text } = buildPlanContext(db, input);
-  let proposed: ProposedBlock[] = [];
-  try {
-    // 第二层保险：不管 SDK 怎么重试，这里最多等 100 秒就放手，让调用方回退规则版
-    proposed = await Promise.race([
-      proposer(text),
-      new Promise<ProposedBlock[]>((resolve) => {
-        const t = setTimeout(() => {
-          console.error("[plan] 模型排期超时（100s），回退规则版");
-          resolve([]);
-        }, 100_000);
-        // 不让这个定时器拖住进程
-        t.unref?.();
-      }),
-    ]);
-  } catch (e) {
-    console.error(`[plan] 模型排期失败，回退规则版：${(e as Error).message}`);
-  }
+  const { text, todoCount } = buildPlanContext(db, input);
+
+  /** 单次调用最多等 100 秒；SDK 的默认重试会放大超时，这里只等这一轮 */
+  const ask = async (ctx: string): Promise<ProposedBlock[]> => {
+    try {
+      return await Promise.race([
+        proposer(ctx),
+        new Promise<ProposedBlock[]>((resolve) => {
+          const t = setTimeout(() => {
+            console.error("[plan] 模型排期超时（100s），回退规则版");
+            resolve([]);
+          }, 100_000);
+          // 不让这个定时器拖住进程
+          t.unref?.();
+        }),
+      ]);
+    } catch (e) {
+      console.error(`[plan] 模型排期失败，回退规则版：${(e as Error).message}`);
+      return [];
+    }
+  };
+
+  let proposed = await ask(text);
 
   const caps = listCapacity(db);
   const weekCap =
     caps.find((c) => c.period === "week" && c.metric === "study_minutes" && c.max_value != null)
       ?.max_value ?? null;
-
-  const guard = validateProposal(db, proposed, {
+  const opts: PlanGuardOptions = {
     from: input.from,
     to: input.to,
     perDayMinutes: input.perDayMinutes,
     minChunk: input.minChunk,
     maxChunk: input.maxChunk,
     weekCap,
-  });
+  };
+
+  let guard = validateProposal(db, proposed, opts);
+
+  /**
+   * Todo 块被拒时给模型一次"带着原因重排"的机会。
+   *
+   * 实测：模型会把 12-05 截止的任务排在 12-05 当天，被代码拒掉后它自己不会知道。
+   * 只把拒绝原因回灌一次，让它改到截止日之前；仍然不动就按拒绝结果如实返回。
+   * 这仍是"模型出方案 + 代码校验"，没有回退成规则版。
+   */
+  const todoRejects = guard.rejected.filter((r) => r.block.todo_id != null);
+  if (todoRejects.length > 0 && proposed.length > 0) {
+    const feedback = todoRejects
+      .slice(0, 8)
+      .map((r) => `- ${r.block.date} ${r.block.start}-${r.block.end}「${r.block.task}」：${r.why}`)
+      .join("\n");
+    console.error(`[plan] Todo 块被拒 ${todoRejects.length} 条，回灌原因重排一次`);
+    const second = await ask(
+      `${text}\n\n【上一版方案被代码拒绝的块（必须改掉）】\n${feedback}\n\n` +
+        "请重新输出**完整** plan：所有 Todo 块必须严格早于截止日、落在期望时段内；" +
+        "当天时间不够就先删复习/网课块，优先保证 Todo。不要只输出修改的部分。",
+    );
+    if (second.length > 0) {
+      const g2 = validateProposal(db, second, opts);
+      /** 比较两版：先看 Todo 总时长，再看有效块数，避免"改完更差" */
+      const score = (g: GuardResult): number =>
+        g.accepted.filter((b) => b.todo_id != null).reduce((s, b) => s + b.minutes, 0) * 10 +
+        g.accepted.length;
+      if (score(g2) > score(guard)) {
+        proposed = second;
+        guard = g2;
+      }
+    }
+  }
 
   return {
     blocks: guard.accepted,
@@ -555,5 +787,7 @@ export async function proposePlanWithLlm(
     ok: proposed.length > 0,
     // 排期用的是 extract 角色（快），别把 reason 的模型名报出去误导排查
     model: getLlmConfig("extract").model,
+    todoCount,
+    todoShortfall: guard.todoShortfall,
   };
 }

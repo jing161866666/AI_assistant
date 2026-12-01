@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { subjectDbOf } from "./subject-db.js";
 
 /**
  * 章节进度：连续过程学习的真相来源。
@@ -24,7 +25,8 @@ export interface ChapterProgress {
 }
 
 export function listChapterProgress(db: DatabaseSync, courseCode: string): ChapterProgress[] {
-  return db
+  // 章节进度按科目独立库保存：两门课的"第 5 章"不是一回事
+  return subjectDbOf(db, courseCode)
     .prepare("SELECT * FROM chapter_progress WHERE course_code = ? ORDER BY chapter_no")
     .all(courseCode) as unknown as ChapterProgress[];
 }
@@ -37,7 +39,8 @@ export function listChapterProgress(db: DatabaseSync, courseCode: string): Chapt
  * 这里直接删掉该科目的全部行；event 只记一条，可追溯。
  */
 export function clearChapterProgress(db: DatabaseSync, courseCode: string): number {
-  const r = db.prepare("DELETE FROM chapter_progress WHERE course_code = ?").run(courseCode);
+  const sdb = subjectDbOf(db, courseCode);
+  const r = sdb.prepare("DELETE FROM chapter_progress WHERE course_code = ?").run(courseCode);
   db.prepare("INSERT INTO event (type, ref_type, payload) VALUES (?,?,?)").run(
     "progress_cleared",
     "chapter_progress",
@@ -57,15 +60,19 @@ export interface SetProgressInput {
 }
 
 export function setChapterProgress(db: DatabaseSync, input: SetProgressInput): void {
+  const sdb = subjectDbOf(db, input.courseCode);
   // 同课程只允许一条 learning（M2.md 约束）：置 learning 前先把别的 learning 降为 done
   if (input.status === "learning") {
-    db.prepare(
-      `UPDATE chapter_progress SET status = 'done', updated_at = datetime('now')
+    sdb
+      .prepare(
+        `UPDATE chapter_progress SET status = 'done', updated_at = datetime('now')
        WHERE course_code = ? AND status = 'learning' AND chapter_no != ?`,
-    ).run(input.courseCode, input.chapterNo);
+      )
+      .run(input.courseCode, input.chapterNo);
   }
-  db.prepare(
-    `INSERT INTO chapter_progress
+  sdb
+    .prepare(
+      `INSERT INTO chapter_progress
        (course_code, chapter_no, chapter_title, status, confidence, source, evidence, updated_at)
      VALUES (?,?,?,?,?,?,?, datetime('now'))
      ON CONFLICT(course_code, chapter_no) DO UPDATE SET
@@ -75,15 +82,16 @@ export function setChapterProgress(db: DatabaseSync, input: SetProgressInput): v
        source        = excluded.source,
        evidence      = excluded.evidence,
        updated_at    = datetime('now')`,
-  ).run(
-    input.courseCode,
-    input.chapterNo,
-    input.chapterTitle ?? null,
-    input.status,
-    input.confidence ?? 0.8,
-    input.source ?? "manual",
-    input.evidence ?? null,
-  );
+    )
+    .run(
+      input.courseCode,
+      input.chapterNo,
+      input.chapterTitle ?? null,
+      input.status,
+      input.confidence ?? 0.8,
+      input.source ?? "manual",
+      input.evidence ?? null,
+    );
 }
 
 /**
@@ -103,10 +111,12 @@ export function advanceTo(db: DatabaseSync, courseCode: string, chapterNo: numbe
     });
   }
   // N 之后的章节若曾被标成已学，一并回退，避免上限与实际不一致
-  db.prepare(
-    `UPDATE chapter_progress SET status = 'not_started', updated_at = datetime('now')
+  subjectDbOf(db, courseCode)
+    .prepare(
+      `UPDATE chapter_progress SET status = 'not_started', updated_at = datetime('now')
      WHERE course_code = ? AND chapter_no > ? AND status != 'not_started'`,
-  ).run(courseCode, chapterNo);
+    )
+    .run(courseCode, chapterNo);
 }
 
 /**
@@ -114,7 +124,7 @@ export function advanceTo(db: DatabaseSync, courseCode: string, chapterNo: numbe
  * 返回 null 表示"尚未设置进度"——此时不应静默放行，由调用方决定策略。
  */
 export function maxLearnedChapter(db: DatabaseSync, courseCode: string): number | null {
-  const r = db
+  const r = subjectDbOf(db, courseCode)
     .prepare(
       `SELECT MAX(chapter_no) AS m FROM chapter_progress
        WHERE course_code = ? AND status IN ('learning','done')`,
@@ -125,7 +135,7 @@ export function maxLearnedChapter(db: DatabaseSync, courseCode: string): number 
 
 /** 已学章节集合（用于画像描述与越界判定） */
 export function learnedChapterSet(db: DatabaseSync, courseCode: string): Set<number> {
-  const rows = db
+  const rows = subjectDbOf(db, courseCode)
     .prepare(
       `SELECT chapter_no FROM chapter_progress
        WHERE course_code = ? AND status IN ('learning','done')`,

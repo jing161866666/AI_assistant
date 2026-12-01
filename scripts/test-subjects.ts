@@ -1,5 +1,9 @@
 import "dotenv/config";
 import assert from "node:assert/strict";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 /**
  * 多科目框架自测（不起服务、不调模型）。
@@ -9,11 +13,32 @@ import assert from "node:assert/strict";
  *   2) 教材库自动登记成科目（老用户升级后不用手工加 PHY2）
  *   3) 每个科目的进度、错题、习惯互不串味
  *   4) 错题按科目归类（含未归类），分组总数与总数一致
- *   5) 学习路径的科目范围判断：单科目 vs 多科目，以及知识库未就绪的科目
+ *   5) 停用/重新启用、改科目名
+ *   6) AI 辅助科目：候选来自课程表，勾选后参与分流
+ *
+ * 学习路径规划已取消（2026-12），不再断言 planCourseScope。
  */
 
 // 每次运行一个独立库（沿用 test-persist 的约定），避免上一次运行的残留影响断言
 process.env.DB_PATH = `./data/test-subjects-${process.pid}.db`;
+
+/**
+ * 教材库也要隔离：真实 data/textbook 下可能有任意多门已建好的库，
+ * 直接让 syncSubjectsFromTextbooks 扫真实目录，会登记出 DS 等科目，
+ * 后面 addSubject("ds") 就以"已存在"失败（数据漂移导致测试假红）。
+ * 这里只放一个 course-phy2.db 副本，并把它自报的代码改成 PHY2。
+ */
+const TB_DIR = mkdtempSync(join(tmpdir(), "dsh-textbook-"));
+{
+  const src = "data/textbook/course-phy.db";
+  const dst = join(TB_DIR, "course-phy2.db");
+  copyFileSync(src, dst);
+  const tdb = new DatabaseSync(dst);
+  tdb.exec("PRAGMA foreign_keys = OFF");
+  tdb.exec("UPDATE course SET code = 'PHY2', name = '大学物理(B)II'");
+  tdb.close();
+  process.env.TEXTBOOK_DIR = TB_DIR;
+}
 
 const { getLearnerDb } = await import("../src/db/index.js");
 const { advanceTo, clearChapterProgress, listChapterProgress } = await import(
@@ -36,7 +61,6 @@ const {
   timetableCourses,
   updateSubject,
 } = await import("../src/memory/subjects.js");
-const { planCourseScope, scopeSources } = await import("../src/rag/course-scope.js");
 const { applyChapterNames } = await import("../src/rag/chapter-outline.js");
 const { clearChapterName, listChapterNames, normalizeChapterTitle, setChapterName } = await import(
   "../src/memory/chapter-name.js"
@@ -144,14 +168,19 @@ const dsMistake = saveMistake(db, {
   error_type: "logic",
 });
 const legacy = saveMistake(db, { title: "旧数据-没有科目" });
-db.prepare(
-  `INSERT INTO habit (dimension, key, value, course_code, confidence, evidence_count)
-   VALUES ('attention','专注时长','40 分钟',?,0.8,3)`,
-).run(PHY);
-db.prepare(
-  `INSERT INTO habit (dimension, key, value, course_code, confidence, evidence_count)
-   VALUES ('attention','专注时长','20 分钟',?,0.8,3)`,
-).run(DS);
+const { subjectDbOf, dropSubjectDbs } = await import("../src/memory/subject-db.js");
+subjectDbOf(db, PHY)
+  .prepare(
+    `INSERT INTO habit (dimension, key, value, course_code, confidence, evidence_count)
+     VALUES ('attention','专注时长','40 分钟',?,0.8,3)`,
+  )
+  .run(PHY);
+subjectDbOf(db, DS)
+  .prepare(
+    `INSERT INTO habit (dimension, key, value, course_code, confidence, evidence_count)
+     VALUES ('attention','专注时长','20 分钟',?,0.8,3)`,
+  )
+  .run(DS);
 
 check("两科进度互不串味", () => {
   const phy = getSubject(db, PHY)!;
@@ -200,92 +229,7 @@ check("按错因过滤后分组仍然对得上", () => {
   assert.equal(groups[0]!.mistakes[0]!.id, dsMistake);
 });
 
-console.log("\n【6】学习路径的科目范围判断（要不要调用多科目知识库）");
-check("问教材只调用当前科目（多传的科目被忽略并告警）", () => {
-  const scope = planCourseScope(db, {
-    intent: "ask",
-    course: PHY,
-    courseCodes: [PHY, DS],
-  });
-  assert.equal(scope.multiSubject, false);
-  assert.deepEqual(
-    scope.sources.map((s) => s.code),
-    [PHY],
-  );
-  assert.ok(scope.warnings.some((w) => w.includes("只调用当前科目")));
-});
-check("改错同样只调用该科目知识库", () => {
-  const scope = planCourseScope(db, { intent: "review", course: PHY, courseCodes: [DS] });
-  assert.deepEqual(
-    scope.sources.map((s) => s.code),
-    [PHY],
-  );
-  assert.equal(scope.multiSubject, false);
-  assert.ok(scope.warnings.some((w) => w.includes("只调用当前科目")));
-});
-check("学习路径跨科目：只打开就绪的库，未建库的科目给出原因", () => {
-  const scope = planCourseScope(db, { intent: "roadmap", course: PHY, courseCodes: [PHY, DS] });
-  assert.equal(scope.multiSubject, false, "DS 没有知识库，不应算进 sources");
-  assert.deepEqual(
-    scope.sources.map((s) => s.code),
-    [PHY],
-  );
-  const dsState = scope.subjects.find((s) => s.code === DS)!;
-  assert.equal(dsState.status, "no-textbook");
-  assert.ok(scope.warnings.some((w) => w.includes("还没有知识库")));
-  assert.match(scope.reason, /只涉及 1 门科目/);
-});
-check("学习路径只有一门未建库科目时被拦截", () => {
-  const scope = planCourseScope(db, { intent: "roadmap", course: DS });
-  assert.equal(scope.blocked, true);
-  assert.equal(scope.sources.length, 0);
-  assert.match(scope.reason, /无法调用教材/);
-});
-check("未登记科目出现在 warnings 里，而不是静默当成存在", () => {
-  const scope = planCourseScope(db, { intent: "roadmap", course: PHY, courseCodes: ["ZZZ"] });
-  assert.equal(scope.subjects.find((s) => s.code === "ZZZ")!.status, "unregistered");
-  assert.ok(scope.warnings.some((w) => w.includes("尚未登记")));
-});
-check("非法科目代码只告警，不让整个请求失败", () => {
-  const scope = planCourseScope(db, { intent: "exercise", course: PHY, courseCodes: ["1BAD"] });
-  assert.equal(scope.sources.length, 1);
-  assert.ok(scope.warnings.some((w) => w.includes("非法科目代码")));
-});
-check("两门就绪科目才判为跨科目，且各用各的门控", () => {
-  // 复用同一个真实教材库当第二门课：验证的是"多库分支"，不是造知识
-  addSubject(db, { code: "PHYX", name: "物理-第二册", textbookFile: "course-phy2.db" });
-  const scope = planCourseScope(db, {
-    intent: "roadmap",
-    course: PHY,
-    courseCodes: [PHY, "PHYX"],
-  });
-  assert.equal(scope.multiSubject, true);
-  assert.equal(scope.sources.length, 2);
-  const sources = scopeSources(db, scope);
-  assert.equal(sources.length, 2);
-  // PHY2 已学 2 章；PHYX 没设进度 → filter 为 null。两科门控必须各算各的
-  assert.equal(sources[0]!.filter?.size, 2);
-  assert.equal(sources[1]!.filter, null);
-  archiveSubject(db, "PHYX");
-});
-
-check("检索入参按科目各用各的门控（物理已学 2 章 → filter=2）", () => {
-  const scope = planCourseScope(db, { intent: "roadmap", course: PHY });
-  const sources = scopeSources(db, scope);
-  assert.equal(sources.length, 1);
-  assert.equal(sources[0]!.filter?.size, 2);
-  assert.ok(sources[0]!.filter?.has(1) && sources[0]!.filter?.has(2));
-});
-check("没设进度的科目 filter 为 null（不拦，但画像会提醒设进度）", () => {
-  addSubject(db, { code: "ALG" });
-  const scope = planCourseScope(db, { intent: "roadmap", course: "ALG" });
-  // ALG 没有知识库 → blocked，sources 为空；这里用 scopeSources 的语义直接验证
-  assert.equal(scope.blocked, true);
-  const sources = scopeSources(db, scope);
-  assert.deepEqual(sources, []);
-});
-
-console.log("\n【7】停用科目：软删除，记忆保留，可重新启用");
+console.log("\n【6】停用科目：软删除，记忆保留，可重新启用");
 check("停用后不出现在默认清单，但 includeArchived 能看到", () => {
   archiveSubject(db, PHY);
   assert.ok(!listSubjects(db).some((s) => s.code === PHY));
@@ -309,7 +253,7 @@ check("改科目名不影响 course_code 与记忆", () => {
   assert.equal(renamed.progress.maxChapterNo, 1);
 });
 
-console.log("\n【8】AI 辅助科目：候选来自课程表，qwen 只在勾选集合里选");
+console.log("\n【7】AI 辅助科目：候选来自课程表，qwen 只在勾选集合里选");
 // 课程表：导入课表是候选科目的来源。NODB = 还没有教材库的新课。
 const NODB = "NODB";
 const insSchedule = db.prepare(
@@ -534,5 +478,14 @@ check("清空后 chapter_progress 为空，且只记一条 event", () => {
 });
 
 db.close();
+dropSubjectDbs();
+for (const s of ["", "-wal", "-shm"]) {
+  rmSync(`${process.env.DB_PATH}${s}`, { force: true });
+}
+try {
+  rmSync(TB_DIR, { recursive: true, force: true });
+} catch {
+  /* Windows 下教材库连接缓存可能还占着文件；删不掉就留给系统临时目录清理 */
+}
 console.log(`\n${"─".repeat(56)}\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail === 0 ? 0 : 1);

@@ -14,8 +14,8 @@ import type { TimetableRow } from "./timetable.js";
  * 课表 → 日程表 + 科目 + 空库。
  *
  * 课程名 → 代码的对应统一走 `src/memory/course-match.ts`：
- *   exact / alias / short 三档可直接用，model 档必须用户确认才采用。
- * 这里只负责写库，不再自带一套匹配逻辑。
+ *   exact / alias / short 三档可直接用；model 档由后端后台采用并写 pending alias 留痕，
+ *   用户不需要操作匹配面板。匹配逻辑不在前端暴露。
  *
  * 顺序不能反：
  *   1) 先建空库（登记科目时才能自动绑定）；
@@ -53,7 +53,7 @@ export interface ApplyTimetableResult {
   subjects: AppliedSubject[];
   /** 没匹配到代码的课程名：日程已写，但课程记忆暂时没有锚点 */
   unmatched: string[];
-  /** 需要用户确认的模型猜测（本次不采用） */
+  /** 后台模型匹配的待复核记录（已自动采用；此字段用于审计，不要求用户操作） */
   pendingConfirm: Array<{ title: string; code: string; reason: string }>;
 }
 
@@ -90,7 +90,8 @@ export async function applyTimetable(
   for (const m of matches) {
     if (!m.code) continue;
     if (m.needsConfirm) {
-      // 模型猜的对应不自动采用：写进别名表等用户确认，日程照常写
+      // 用户界面不暴露匹配操作；后台自动采用模型候选，同时保留 pending alias 供审计/纠正。
+      byTitle.set(m.name, { ...m, needsConfirm: false });
       saveMatchResult(db, m);
       pendingConfirm.push({ title: m.name, code: m.code, reason: m.reason });
       continue;

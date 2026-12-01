@@ -18,7 +18,6 @@ export default function Mistakes({ course }: { course?: string }) {
   const [list, setList] = useState<Mistake[]>([]);
   const [groups, setGroups] = useState<MistakeGroup[]>([]);
   const [stats, setStats] = useState<MistakeStats | null>(null);
-  const [total, setTotal] = useState(0);
   const [filter, setFilter] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -33,7 +32,6 @@ export default function Mistakes({ course }: { course?: string }) {
       if (mode === "all") {
         const r = await api.mistakeGroups();
         setGroups(r.groups);
-        setTotal(r.total);
         setStats(null);
       } else {
         // 只取当前科目的错题：统计与列表必须同口径，否则数字对不上
@@ -278,22 +276,7 @@ export default function Mistakes({ course }: { course?: string }) {
           </>
         )}
 
-        {mode === "all" && (
-          <p className="hint">
-            按科目归类显示，共 <b>{total}</b> 条。<b>只列已勾选「允许 AI 辅助」的科目</b>
-            （可在「科目」页调整）；没有科目的旧记录单独成组，不会丢。
-          </p>
-        )}
-
         {err && <div className="alert errbox">{err}</div>}
-        {!busy && mode === "course" && shown.length === 0 && (
-          <p className="hint">
-            这门课还没有错题。去「改错」页贴一道做错的题，批改后点「存入错题本」就会出现在这里。
-          </p>
-        )}
-        {!busy && mode === "all" && groups.length === 0 && (
-          <p className="hint">还没有任何错题。改错后点「存入错题本」，会按科目自动归类。</p>
-        )}
 
         {mode === "course" ? (
           <div className="mistakes">{shown.map(card)}</div>
@@ -306,9 +289,6 @@ export default function Mistakes({ course }: { course?: string }) {
                     {g.course_name}
                     {g.course_code && <span className="tag subj">{g.course_code}</span>}
                   </h3>
-                  <span className="meta">
-                    {g.stats.total} 条 · 未掌握 {g.stats.unresolved}
-                  </span>
                 </div>
                 <div className="mistakes">{g.mistakes.map(card)}</div>
               </section>

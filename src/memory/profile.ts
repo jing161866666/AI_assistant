@@ -7,6 +7,7 @@ import {
 } from "./chapter-progress.js";
 import { injectableHabits } from "./habit-extract.js";
 import { listStudyWindows } from "./habit-manual.js";
+import { readHabitRows } from "./habit-store.js";
 import { listResources, RESOURCE_KIND_LABEL } from "./resources.js";
 
 /**
@@ -357,13 +358,12 @@ export function profilePromptMulti(profiles: Profile[]): string {
 
 /** 全量习惯（含未达注入阈值的），供界面展示 */
 function allHabits(db: DatabaseSync, courseCode: string): HabitRow[] {
-  return db
-    .prepare(
-      `SELECT * FROM habit
-       WHERE course_code IS NULL OR course_code = ?
-       ORDER BY dimension, confidence DESC`,
-    )
-    .all(courseCode) as unknown as HabitRow[];
+  return readHabitRows(db, { codes: [courseCode], includeCommon: true })
+    .sort((a, b) => {
+      if (a.dimension !== b.dimension) return a.dimension.localeCompare(b.dimension);
+      return b.confidence - a.confidence;
+    })
+    .map(({ db: _db, ...r }) => r as unknown as HabitRow);
 }
 
 /** 供前端展示的画像摘要 */

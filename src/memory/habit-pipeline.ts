@@ -6,6 +6,7 @@ import {
   extractHabits,
   rebuildHabitFromEvents,
 } from "./habit-extract.js";
+import { subjectDbOf } from "./subject-db.js";
 
 /**
  * 习惯抽取流水线：把「一直在产生的行为」变成「可以注入画像的习惯」。
@@ -386,7 +387,7 @@ export function buildActivityDigest(db: DatabaseSync, course: string, days = 30)
     );
   }
 
-  const prog = db
+  const prog = subjectDbOf(db, course)
     .prepare("SELECT MAX(chapter_no) AS m FROM chapter_progress WHERE course_code = ?")
     .get(course) as { m: number | null };
   if (prog.m != null) lines.push(`教材进度：已学到第 ${prog.m} 章。`);

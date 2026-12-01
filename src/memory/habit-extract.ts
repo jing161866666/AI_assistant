@@ -2,6 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { llm } from "../llm/client.js";
 import { getLlmConfig } from "../llm/models.js";
+import { findHabitRow, readHabitRows } from "./habit-store.js";
+import { subjectDbOf } from "./subject-db.js";
 
 /**
  * 习惯抽取与重算。
@@ -145,7 +147,8 @@ export async function extractHabits(db: DatabaseSync, input: ExtractInput): Prom
     .filter((h): h is HabitItem => h !== null);
 
   const written = appendEvents(db, cleaned, input);
-  rebuildHabitFromEvents(db);
+  // 只重算这一科：别的科目库不受影响，也避免每次抽取把全部科目扫一遍
+  rebuildHabitForCourse(db, input.course);
 
   return {
     habits: cleaned,
@@ -213,6 +216,64 @@ export function rebuildHabitFromEvents(db: DatabaseSync): RebuildReport {
     )
     .all() as unknown as Array<{ id: number; type: string; payload: string | null }>;
 
+  /** 按事件里的 course 分组：每科只重算自己的库；空 course = 通识，留在 learner.db */
+  const byCourse = new Map<string, typeof events>();
+  for (const ev of events) {
+    let course = "";
+    try {
+      const p = JSON.parse(ev.payload ?? "{}") as { course?: string | null };
+      course = (p.course ?? "").trim().toUpperCase();
+    } catch {
+      /* 坏 payload 归入通识，下面会跳过 */
+    }
+    const list = byCourse.get(course) ?? [];
+    list.push(ev);
+    byCourse.set(course, list);
+  }
+
+  let habits = 0;
+  let evidence = 0;
+  for (const [course, list] of byCourse) {
+    const target = course ? subjectDbOf(db, course) : db;
+    const r = rebuildOne(target, list, course || null);
+    habits += r.habits;
+    evidence += r.evidence;
+  }
+  return { habits, evidence };
+}
+
+/** 只重算某一科（抽取/否决后用它，避免每次都扫全部科目库） */
+export function rebuildHabitForCourse(db: DatabaseSync, course: string | null): RebuildReport {
+  const normalized = course?.trim().toUpperCase() || "";
+  const events = db
+    .prepare(
+      `SELECT id, type, payload FROM event
+       WHERE type IN ('habit_inferred','habit_rejected','habit_confirmed')
+       ORDER BY id`,
+    )
+    .all() as unknown as Array<{ id: number; type: string; payload: string | null }>;
+  const list = events.filter((ev) => {
+    try {
+      const p = JSON.parse(ev.payload ?? "{}") as { course?: string | null };
+      return ((p.course ?? "").trim().toUpperCase() || "") === normalized;
+    } catch {
+      return normalized === "";
+    }
+  });
+  const target = normalized ? subjectDbOf(db, normalized) : db;
+  return rebuildOne(target, list, normalized || null);
+}
+
+/**
+ * 在**一个**库里重放事件流。
+ * 科目库只含该科的行；learner.db 只重算通识（course_code IS NULL）那部分，
+ * 避免把还没迁移的旧科目行误删。
+ */
+function rebuildOne(
+  target: DatabaseSync,
+  events: Array<{ id: number; type: string; payload: string | null }>,
+  course: string | null,
+): RebuildReport {
   interface Agg {
     payload: InferredPayload;
     evidence: Array<{ sourceType: string; sourceId: number | null; snippet: string | null }>;
@@ -257,19 +318,28 @@ export function rebuildHabitFromEvents(db: DatabaseSync): RebuildReport {
   // 只清「模型推断出来的」那部分。
   // 用户自述（source='manual'）和他的证据必须留：重算是拿事件流重算模型结论，
   // 不该把用户明确说过的话删掉——那样他每填一次、后台跑一次就没了。
-  db.exec("DELETE FROM habit_evidence WHERE source_type <> 'user'");
-  db.exec("DELETE FROM habit WHERE source <> 'manual'");
+  if (course) {
+    // 科目库只含本科目的行，整库清理安全
+    target.exec("DELETE FROM habit_evidence WHERE source_type <> 'user'");
+    target.exec("DELETE FROM habit WHERE source <> 'manual'");
+  } else {
+    // 通识库：只动 course_code IS NULL 的行，别误删尚未迁移的旧科目行
+    target.exec(
+      "DELETE FROM habit_evidence WHERE source_type <> 'user' AND habit_id IN (SELECT id FROM habit WHERE course_code IS NULL)",
+    );
+    target.exec("DELETE FROM habit WHERE source <> 'manual' AND course_code IS NULL");
+  }
 
-  const insHabit = db.prepare(
+  const insHabit = target.prepare(
     `INSERT INTO habit
        (dimension, key, value, course_code, context, confidence, evidence_count, status, source)
      VALUES (?,?,?,?,?,?,?,?,?)`,
   );
-  const insEv = db.prepare(
+  const insEv = target.prepare(
     "INSERT INTO habit_evidence (habit_id, source_type, source_id, snippet, weight) VALUES (?,?,?,?,?)",
   );
   // 用户自述优先：同一 (维度,key,科目,场景) 已经有自述时，模型结论不再插一条
-  const hasManual = db.prepare(
+  const hasManual = target.prepare(
     `SELECT 1 AS x FROM habit
      WHERE source='manual' AND dimension = ? AND key = ?
        AND COALESCE(course_code,'') = COALESCE(?,'')
@@ -320,12 +390,9 @@ export function rebuildHabitFromEvents(db: DatabaseSync): RebuildReport {
 
 /** 用户否决一条习惯（永不注入，但保留证据） */
 export function rejectHabit(db: DatabaseSync, habitId: number): void {
-  const row = db
-    .prepare("SELECT dimension, key, course_code, context FROM habit WHERE id = ?")
-    .get(habitId) as
-    | { dimension: string; key: string; course_code: string | null; context: string | null }
-    | undefined;
-  if (!row) throw new Error(`习惯 ${habitId} 不存在`);
+  const found = findHabitRow(db, habitId);
+  if (!found) throw new Error(`习惯 ${habitId} 不存在`);
+  const { row } = found;
   db.prepare("INSERT INTO event (type, ref_type, ref_id, payload) VALUES (?,?,?,?)").run(
     "habit_rejected",
     "habit",
@@ -338,7 +405,7 @@ export function rejectHabit(db: DatabaseSync, habitId: number): void {
       context: row.context,
     }),
   );
-  rebuildHabitFromEvents(db);
+  rebuildHabitForCourse(db, row.course_code);
 }
 
 // ───────────────────────── 注入阈值 ─────────────────────────
@@ -346,25 +413,24 @@ export function rejectHabit(db: DatabaseSync, habitId: number): void {
 export const INJECT_MIN_EVIDENCE = 2;
 export const INJECT_MIN_CONFIDENCE = 0.6;
 
-/** 满足注入条件的习惯（M2.md 1.3） */
+/** 满足注入条件的习惯（M2.md 1.3）：本科目库 + 通识库合并判断 */
 export function injectableHabits(db: DatabaseSync, course: string) {
-  return db
-    .prepare(
-      `SELECT * FROM habit
-       WHERE status = 'active'
-         -- 用户自己填的（source='manual'）不受证据阈值限制：
-         -- 他明确说了「我 8-9 点写代码」，这一条比模型观察十次都可信
-         AND (source = 'manual' OR (evidence_count >= ? AND confidence >= ?))
-         AND (course_code IS NULL OR course_code = ?)
-       ORDER BY source = 'manual' DESC, dimension, confidence DESC`,
+  const rows = readHabitRows(db, {
+    codes: [course],
+    includeCommon: true,
+    activeOnly: true,
+  });
+  return rows
+    .filter(
+      (h) =>
+        // 用户自己填的（source='manual'）不受证据阈值限制：
+        // 他明确说了「我 8-9 点写代码」，这一条比模型观察十次都可信
+        h.source === "manual" ||
+        (h.evidence_count >= INJECT_MIN_EVIDENCE && h.confidence >= INJECT_MIN_CONFIDENCE),
     )
-    .all(INJECT_MIN_EVIDENCE, INJECT_MIN_CONFIDENCE, course) as unknown as Array<{
-    id: number;
-    dimension: string;
-    key: string;
-    value: string;
-    course_code: string | null;
-    confidence: number;
-    evidence_count: number;
-  }>;
+    .sort((a, b) => {
+      if (a.source !== b.source) return a.source === "manual" ? -1 : 1;
+      if (a.dimension !== b.dimension) return a.dimension.localeCompare(b.dimension);
+      return b.confidence - a.confidence;
+    });
 }

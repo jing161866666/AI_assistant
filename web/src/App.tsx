@@ -3,22 +3,22 @@ import { api } from "./api.ts";
 import { useJobs } from "./jobs.tsx";
 import Ask from "./tabs/Ask.tsx";
 import Mistakes from "./tabs/Mistakes.tsx";
-import Progress from "./tabs/Progress.tsx";
 import Review from "./tabs/Review.tsx";
 import Schedule from "./tabs/Schedule.tsx";
 import Setup from "./tabs/Setup.tsx";
 import Subjects from "./tabs/Subjects.tsx";
+import TodoTab from "./tabs/Todo.tsx";
 import type { CourseInfo, SubjectSummary, WeekResponse } from "./types.ts";
 
-type Tab = "schedule" | "ask" | "review" | "mistakes" | "progress" | "subjects";
+type Tab = "schedule" | "todo" | "ask" | "review" | "mistakes" | "subjects";
 
 const TABS: Array<{ key: Tab; label: string }> = [
   { key: "schedule", label: "日程表" },
+  { key: "todo", label: "任务清单" },
   { key: "ask", label: "问教材" },
   { key: "review", label: "改错" },
   { key: "mistakes", label: "错题本" },
-  { key: "progress", label: "我的进度" },
-  { key: "subjects", label: "科目" },
+  { key: "subjects", label: "科目与进度" },
 ];
 
 /** 用户选过的科目记在本地，下次打开还是它 */
@@ -88,11 +88,7 @@ export default function App() {
         "";
       setCourse(pick);
       if (!pick) {
-        setError(
-          list.length === 0
-            ? "还没有科目：去「科目」页添加，并用 npm run build:textbook 构建知识库"
-            : "还没有勾选「允许 AI 辅助」的科目：去「科目」页勾选后，进度与错题本才可用",
-        );
+        setError(list.length === 0 ? "还没有科目" : "还没有勾选 AI 辅助科目");
       }
     } catch (e) {
       setError((e as Error).message);
@@ -143,8 +139,8 @@ export default function App() {
               {busyTabs.has(t.key) && <span className="dot" title="后台还在跑，结果会保留" />}
             </button>
           ))}
-          {/* 日程/问教材/改错不选科目：由模型在勾选科目里判；只有进度和错题本需要指定科目 */}
-          {aiCourses.length > 0 && (tab === "progress" || tab === "mistakes") && (
+          {/* 日程/问教材/改错由模型在勾选科目里判；错题本显式选择归档科目 */}
+          {aiCourses.length > 0 && tab === "mistakes" && (
             <label className="meta" style={{ display: "flex", gap: 6, alignItems: "center" }}>
               <span>科目</span>
               <select value={course} onChange={(e) => pickCourse(e.target.value)}>
@@ -190,6 +186,8 @@ export default function App() {
           <div className="center">加载中…</div>
         ))}
 
+      {tab === "todo" && <TodoTab />}
+
       {tab === "ask" && (
         // 不传 course：后端先按勾选科目分流，判不出就只作答（不引教材）
         <Ask course="" onPickCourse={pickCourse} />
@@ -200,16 +198,6 @@ export default function App() {
           <Mistakes key={`${mkVersion}-${course}`} course={course} />
         ) : (
           <div className="center">先在「科目」页勾选允许 AI 辅助的课程，错题本只对这些课程开放</div>
-        ))}
-      {tab === "progress" &&
-        (course ? (
-          <Progress
-            course={course}
-            onPickCourse={pickCourse}
-            onChanged={() => void loadCourses()}
-          />
-        ) : (
-          <div className="center">先在「科目」页勾选允许 AI 辅助的课程，进度只对这些课程开放</div>
         ))}
       {tab === "subjects" && (
         <Subjects

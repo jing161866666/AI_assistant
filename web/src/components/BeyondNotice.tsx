@@ -38,17 +38,12 @@ export default function BeyondNotice({
       {sure.length > 0 && (
         <div className="beyond">
           <div className="bt">
-            ⚠ 这道题用到了你还没学的
+            ⚠ 用到了还没学的
             {chapters.length > 0 ? `第 ${chapters.join("、")} 章` : "内容"}
           </div>
           <div className="bl">
             涉及：{topics.join("、")}
-            {maxChapterNo != null ? `（你目前学到第 ${maxChapterNo} 章）` : ""}
-          </div>
-          <div className="bn">
-            不是你的问题——这个知识点还没讲到。下面照样给完整解法，
-            但考试时以你学过的章节为准；等学到
-            {chapters.length > 0 ? `第 ${chapters[0]} 章` : "相应章节"}再回来看会顺很多。
+            {maxChapterNo != null ? `（当前学到第 ${maxChapterNo} 章）` : ""}
           </div>
         </div>
       )}
@@ -62,7 +57,6 @@ export default function BeyondNotice({
               .map((b) => b.topic)
               .filter(Boolean)
               .join("、")}
-            （模型判断可能超纲，但没能定位到具体章节，仅供参考）
           </div>
         </div>
       )}

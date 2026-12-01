@@ -1,9 +1,21 @@
 import "dotenv/config";
 import assert from "node:assert/strict";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Hit } from "../src/rag/search.js";
 
 // 与真实数据隔离：这个库只用来验证"多科目"这一层地基
 process.env.DB_PATH = "./data/test-multi.db";
+
+/**
+ * 教材库也隔离：这个套件按历史约定用 course-phy2.db，但真实 data/textbook
+ * 里现在可能没有它（物理库已改名 course-phy.db）。拿一份副本当夹具，
+ * 免得数据漂移把"教材库连接缓存"这条断言变成假红。
+ */
+const TB_DIR = mkdtempSync(join(tmpdir(), "dsh-textbook-"));
+copyFileSync("data/textbook/course-phy.db", join(TB_DIR, "course-phy2.db"));
+process.env.TEXTBOOK_DIR = TB_DIR;
 
 const { getLearnerDb } = await import("../src/db/index.js");
 const { setChapterProgress } = await import("../src/memory/chapter-progress.js");
@@ -12,6 +24,7 @@ const { loadProfiles, profilePromptMulti, profilePrompt } = await import(
   "../src/memory/profile.js"
 );
 const { mergeCourseHits, textbookInfo } = await import("../src/rag/search.js");
+const { dropSubjectDbs, subjectDbOf } = await import("../src/memory/subject-db.js");
 
 const db = getLearnerDb();
 const PHY = "PHY2";
@@ -77,8 +90,13 @@ check("统计与列表同口径（否则数字对不上）", () => {
 });
 
 console.log("\n【3】多科目画像");
-db.prepare("DELETE FROM chapter_progress").run();
-db.prepare("DELETE FROM habit").run();
+const PHY_DB = subjectDbOf(db, PHY);
+const MATH_DB = subjectDbOf(db, MATH);
+db.prepare("DELETE FROM habit WHERE course_code IS NULL").run();
+for (const sdb of [PHY_DB, MATH_DB]) {
+  sdb.exec("DELETE FROM chapter_progress");
+  sdb.exec("DELETE FROM habit");
+}
 for (const [code, upto] of [
   [PHY, 3],
   [MATH, 1],
@@ -93,11 +111,11 @@ for (const [code, upto] of [
     });
   }
 }
-db.prepare(
+PHY_DB.prepare(
   `INSERT INTO habit (dimension, key, value, course_code, confidence, evidence_count)
    VALUES (?,?,?,?,?,?)`,
 ).run("attention", "专注时长", "40 分钟", PHY, 0.8, 3);
-db.prepare(
+MATH_DB.prepare(
   `INSERT INTO habit (dimension, key, value, course_code, confidence, evidence_count)
    VALUES (?,?,?,?,?,?)`,
 ).run("attention", "专注时长", "20 分钟", MATH, 0.8, 3);
@@ -279,5 +297,11 @@ if (testArtifact) {
 }
 
 db.close();
+dropSubjectDbs();
+try {
+  rmSync(TB_DIR, { recursive: true, force: true });
+} catch {
+  /* Windows 下教材库连接缓存可能还占着文件；删不掉就留给系统临时目录清理 */
+}
 console.log(`\n${"─".repeat(56)}\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail === 0 ? 0 : 1);

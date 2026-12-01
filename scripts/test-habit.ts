@@ -18,9 +18,12 @@ const { extractHabits, injectableHabits, rebuildHabitFromEvents, rejectHabit } =
 const { awaitHabitIdle, habitQueueState, recentHabitRuns, recordAction, setHabitExtractor } =
   await import("../src/memory/habit-pipeline.js");
 const { loadProfile, profilePrompt } = await import("../src/memory/profile.js");
+const { dropSubjectDbs, subjectDbOf } = await import("../src/memory/subject-db.js");
 
 const db = getLearnerDb();
 const C = "PHY2";
+/** 习惯现在按科目落独立库；通识习惯才在 learner.db */
+const sdb = subjectDbOf(db, C);
 
 let pass = 0;
 let fail = 0;
@@ -53,8 +56,8 @@ const ANSWER_SAMPLE = `
 `;
 
 async function main(): Promise<void> {
-  db.prepare("DELETE FROM habit").run();
-  db.prepare("DELETE FROM habit_evidence").run();
+  sdb.prepare("DELETE FROM habit").run();
+  sdb.prepare("DELETE FROM habit_evidence").run();
   db.prepare("DELETE FROM event WHERE type LIKE 'habit_%'").run();
 
   console.log("\n【1】重算幂等（无事件时）");
@@ -123,11 +126,11 @@ async function main(): Promise<void> {
     assert.deepEqual(a, b);
   });
   await check("重算后 habit 行数与报告一致", () => {
-    const n = (db.prepare("SELECT COUNT(*) c FROM habit").get() as { c: number }).c;
+    const n = (sdb.prepare("SELECT COUNT(*) c FROM habit").get() as { c: number }).c;
     assert.equal(n, b.habits);
   });
   await check("每条习惯的 evidence_count 与证据行数吻合", () => {
-    const rows = db
+    const rows = sdb
       .prepare(
         `SELECT h.id, h.evidence_count,
                 (SELECT COUNT(*) FROM habit_evidence e WHERE e.habit_id = h.id) AS actual
@@ -140,7 +143,7 @@ async function main(): Promise<void> {
   });
 
   console.log("\n【4】证据阈值（≥2 且 ≥0.6 才注入）");
-  const all = db.prepare("SELECT id, key, evidence_count, confidence FROM habit").all() as Array<{
+  const all = sdb.prepare("SELECT id, key, evidence_count, confidence FROM habit").all() as Array<{
     id: number;
     key: string;
     evidence_count: number;
@@ -162,11 +165,11 @@ async function main(): Promise<void> {
   });
 
   console.log("\n【5】同一 artifact 多切片只算一条证据");
-  const before = db.prepare("SELECT COUNT(*) c FROM habit WHERE key = ?").get("含义:累加器") as {
+  const before = sdb.prepare("SELECT COUNT(*) c FROM habit WHERE key = ?").get("含义:累加器") as {
     c: number;
   };
   if (before.c > 0) {
-    const h = db
+    const h = sdb
       .prepare("SELECT id, evidence_count FROM habit WHERE key = ?")
       .get("含义:累加器") as {
       id: number;
@@ -180,7 +183,7 @@ async function main(): Promise<void> {
       sourceType: "artifact",
       sourceId: 101,
     });
-    const after = db
+    const after = sdb
       .prepare("SELECT evidence_count FROM habit WHERE key = ?")
       .get("含义:累加器") as { evidence_count: number };
     await check("重复抽取同一 artifact 不增加证据数", () => {
@@ -191,28 +194,28 @@ async function main(): Promise<void> {
   }
 
   console.log("\n【6】用户否决后永不注入");
-  const target = db.prepare("SELECT id, key FROM habit LIMIT 1").get() as
+  const target = sdb.prepare("SELECT id, key FROM habit LIMIT 1").get() as
     | { id: number; key: string }
     | undefined;
   if (target) {
     rejectHabit(db, target.id);
     await check("否决后不在注入集里", () => {
       const ids = new Set(injectableHabits(db, C).map((h) => h.id));
-      const still = db.prepare("SELECT id FROM habit WHERE key = ?").get(target.key) as
+      const still = sdb.prepare("SELECT id FROM habit WHERE key = ?").get(target.key) as
         | { id: number }
         | undefined;
       if (still) assert.ok(!ids.has(still.id), "被否决的习惯仍被注入");
     });
     await check("否决后证据仍保留（可追溯）", () => {
       const n = (
-        db.prepare("SELECT evidence_count c FROM habit WHERE key = ?").get(target.key) as {
+        sdb.prepare("SELECT evidence_count c FROM habit WHERE key = ?").get(target.key) as {
           c: number;
         }
       ).c;
       assert.ok(n >= 1, "证据被删光了");
     });
     await check("否决状态写入 status=rejected", () => {
-      const s = db.prepare("SELECT status FROM habit WHERE key = ?").get(target.key) as {
+      const s = sdb.prepare("SELECT status FROM habit WHERE key = ?").get(target.key) as {
         status: string;
       };
       assert.equal(s.status, "rejected");
@@ -232,8 +235,8 @@ async function main(): Promise<void> {
     }
   });
 
-  db.prepare("DELETE FROM habit").run();
-  db.prepare("DELETE FROM habit_evidence").run();
+  sdb.prepare("DELETE FROM habit").run();
+  sdb.prepare("DELETE FROM habit_evidence").run();
   db.prepare("DELETE FROM event WHERE type LIKE 'habit_%'").run();
 
   console.log("\n【8】管线：每个操作都留痕 + awaitHabitIdle 真的会等");
@@ -310,12 +313,13 @@ async function main(): Promise<void> {
     assert.match(String(failed?.error), /429/);
   });
 
-  db.prepare("DELETE FROM habit").run();
-  db.prepare("DELETE FROM habit_evidence").run();
+  sdb.prepare("DELETE FROM habit").run();
+  sdb.prepare("DELETE FROM habit_evidence").run();
   db.prepare("DELETE FROM event WHERE type LIKE 'habit_%'").run();
 
   console.log(`\n${"─".repeat(56)}\n通过 ${pass} 项，失败 ${fail} 项`);
   db.close();
+  dropSubjectDbs();
   for (const suffix of ["", "-wal", "-shm"]) {
     rmSync(`./data/test-habit-${process.pid}.db${suffix}`, { force: true });
   }

@@ -61,13 +61,19 @@
 禁止在业务代码里 `if (date === "2026-10-01")` 这种硬编码。
 所有放假、停课、调休都由 `scripts/import-calendar.ts` 从 `src/academic/` 的先验知识导入。
 
-## 四、数据隔离：教材按科目分库，记忆共库按 `course_code`
+## 四、数据隔离：教材与学习记忆都按科目分库
 
 | 层 | 隔离方式 | 现状 |
 |---|---|---|
-| 科目注册 | **逻辑隔离**：一个 `learner.db` 的 `subject` 表，一行一门课，指到它的教材库 | `src/memory/subjects.ts`；`/api/courses` 增删改，教材库文件会自动登记成科目 |
+| 科目注册 | **逻辑隔离**：一个 `learner.db` 的 `subject` 表，一行一门课，指到它的教材库与记忆库 | `src/memory/subjects.ts`；`/api/courses` 增删改，教材库文件会自动登记成科目 |
 | 教材 / 题库 | **物理隔离**：`data/textbook/course-<code>.db`，`openTextbookDb(file)` 只读 | 答题只打开该科目的库，`retrieve/ask/solve/lookupBank` 都接单个 `file` |
-| 学习记忆 | **逻辑隔离**：一个 `data/learner.db`，靠 `course_code` 列区分 | 见下；`subject.learner_file` 为第二步"记忆物理分库"预留 |
+| 学习记忆（习惯 / 章节进度 / 知识点进度） | **物理隔离**：`data/learners/<learner>-<code>.db`，`subject.learner_file` 指过去 | `src/memory/subject-db.ts`；通识习惯（`course_code=NULL`）留在 `learner.db`，所有科目共享；错题/资源/目标仍共用 |
+| 事件流 | **共用**：`learner.db.event` 仍是唯一事实来源 | 习惯重算按 `payload.course` 过滤后写回对应科目库 |
+
+- 每科库在首次读写/登记科目时创建；`habit` id 从 `id_alloc` 领一段（100 万起），保证跨库按 id 删除不会删错。
+- 启动时 `migrateAllSubjectMemory()` 把共享库里已有的习惯/章节进度搬到各科库并删源行；幂等，每科一个事务。
+- 老库备份：迁移前可用 `VACUUM INTO` 快照（本次已备份到 `data/backup/`）。
+
 
 **增加科目只做两件事**：`POST /api/courses` 登记科目（代码/名称/备注），
 再用 `npm run build:course -- --course <简称> --code <CODE>` 构建该科知识库。**不许**用模型代写教材/题库/大纲（AGENTS 第二节）。
@@ -92,25 +98,24 @@
   `POST /api/timetable/apply` 写日程 + 登记科目 + 建空库（`src/course/apply.ts`）。
   模型只做对应判断，代码校验代码格式与重复，写库全部在 service。
 
-分科目的表：`chapter_progress`、`progress`、`mistake`、`habit`（`NULL`=通识）、`goal`（`NULL`=跨科目）、`conversation`、`exercise_set`、`roadmap_item`（M2 起）。
+分科目的表：`chapter_progress`、`progress`、`mistake`、`habit`（`NULL`=通识）、`goal`（`NULL`=跨科目）、`conversation`、`exercise_set`、`todo`（`NULL`=未归科目）。
 
 全局的表（设计如此，不要硬加科目）：`term`、`term_event`、`teaching_day`、`time_preference`、`capacity_rule`、`class_slot`、`schedule`（课表是"我的时间"）、`profile`、`event`（payload 里带 course）。
 
-**跨科目能力（地基 + 范围判断已就位，路径生成待做）**：
+**跨科目能力（检索地基保留；学习路径规划已取消）**：
 
 - `mergeCourseHits(lists, k)` / `retrieveMany(sources, query)`：多库联合检索。门控按科目各用各的 `LearnedFilter`，合并用 RRF，去重键是 `file#chunkId`（`chunkId` 只在单库内唯一）。
 - `loadProfiles(db, codes)` / `profilePromptMulti(profiles)`：多科目画像，每科单独一段，末尾给出"不得把一个科目的进度套到另一个科目"的约束。
-- `planCourseScope(db, {intent, course, courseCodes})`：**要不要调用多科目知识库的唯一判断点**。
-  `ask/review/extract` 强制单科目（多传的科目告警忽略）；`plan/roadmap/exercise` 允许多科目，
-  但只打开知识库已就绪的库，每科各自门控。`scopeSources(scope)` 直接就是 `retrieveMany` 的入参。
-  入口：`POST /api/roadmap/scope`（只判断，不生成路径）。
+- **学习路径规划、科目范围预检、路径生成入口全部移除**（`src/rag/course-scope.ts` 已删除，`/api/roadmap/scope` 不再提供）。`roadmap` / `roadmap_item` 表保留但不再写入；`mergeCourseHits` / `retrieveMany` 仅作为检索能力存在。
 - **AI 辅助科目 + 科目分流**：候选科目来自**课程表**，用户逐门勾选（`subject.ai_enabled`，
   默认 0 = 未授权）。`buildRoutingContext()` 把"当前科目 + 已勾选科目"注入提示词，
   `ask/review` 让模型给 `subject_guess`，再由 `matchSubjectGuess()` 做白名单校验；
   判成别的科目时 `mismatch=true`，改错默认存到该科，问教材页给一键切换提示。
   模型只能从勾选集合里选，**不能自己扩大范围**，也不能直接写 `course_code`。
   入口：`GET/PUT /api/subjects/ai`。
-- `roadmap.course_codes`（JSON 数组）+ `roadmap_item.course_code`：一条路径可跨科目，每条 item 必须写清所属科目。
+- **Todo 任务清单**（`src/memory/todo.ts` + `web/src/tabs/Todo.tsx`）：截图/文字 → 模型提取任务名、具体要求、截止时间；
+  截止时间缺失时必须由用户补填，预计耗时由用户填写。`buildPlanContext()` 每次排期都读未完成 Todo
+  并注入【未完成 Todo】段，模型必须优先按截止时间排进空闲时段。
 
 **新增索引若依赖新列，不要写进 `schema.sql`**：老库会先执行整份 schema 再补列，`CREATE INDEX` 会因缺列直接失败。一律加到 `src/db/migrate.ts` 的 `POST_MIGRATION_INDEXES`。
 
@@ -124,7 +129,9 @@
 | `npm run test:habit` | `data/learner.db` | 习惯抽取、证据阈值、重算幂等 |
 | `npm run test:persist` | `data/test-persist-<pid>.db` | 落库与恢复、事务边界 |
 | `npm run test:multi` | `data/test-multi.db` | 多科目隔离、跨库合并（RRF）、roadmap 科目列 |
-| `npm run test:subjects` | `data/test-subjects-<pid>.db` | 科目注册/重名/非法代码、教材库自动登记、每科进度与错题统计、错题分组、路径范围判断 |
+| `npm run test:subjects` | `data/test-subjects-<pid>.db` | 科目注册/重名/非法代码、教材库自动登记、每科进度与错题统计、错题分组、停用与启用、AI 辅助科目 |
+| `npm run test:todo` | `data/test-todo-<pid>.db` | Todo 增删改、完成勾选、截止时间与耗时校验、排期上下文注入 |
+| `npm run test:subject-db` | `data/test-subject-db-<pid>.db` | 每科独立库隔离、通识习惯共享、按 id 定位、老库迁移幂等 |
 
 **需要不同数据库的套件必须各用各的**，否则互相污染。新增套件请沿用此约定。
 
@@ -137,7 +144,7 @@
 | 跨午夜睡眠用 7 条重复行表达 | 改一次要改 7 条 | 加 `every_day` 字段 |
 | 只有单日调课，无整周调休表 | 校历已覆盖，但临时调休要手工加 | 已由 `teaching_day` 覆盖 |
 | 课表截图仍靠人工转写 | 真实用户第一步体验差 | 接视觉模型 |
-| 教师端聚合未实现 | M3 未开始 | — |
+| 教师端聚合 | 暂留空，不实现（用户 2026-12 明确要求） | 留待后续需求 |
 | 无 API 契约文档 | 前后端不能并行 | 建 `web/` 前先定 OpenAPI |
 
 ## 七、并行开发切分建议

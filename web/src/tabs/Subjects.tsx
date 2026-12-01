@@ -1,16 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "../api.ts";
-import CourseMatchPanel from "../components/CourseMatchPanel.tsx";
+import AiSubjectsPanel from "../components/AiSubjectsPanel.tsx";
 import HabitInputPanel from "../components/HabitInputPanel.tsx";
-import type { CourseScopeResponse, SubjectSummary, TimetableCourse } from "../types.ts";
+import type { SubjectSummary } from "../types.ts";
+import Progress from "./Progress.tsx";
 
 /**
  * 「科目」页 —— 增加科目的框架。
  *
- * 这里只做三件事：
- *   1) 登记科目（代码 + 名称 + 备注），不写任何先验知识；
- *   2) 显示每门课的知识库就绪状态，缺库的明确告诉你跑哪条命令；
- *   3) 勾选"允许 AI 辅助"的科目（候选来自课程表），以及学习路径的科目范围预检。
+ * 科目管理、AI 辅助授权、当前科目进度与学习习惯合并在此页，避免重复入口。
  */
 export default function Subjects({
   subjects,
@@ -36,60 +34,6 @@ export default function Subjects({
   const [editingCode, setEditingCode] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editNote, setEditNote] = useState("");
-
-  /** AI 辅助科目的候选（来自课程表）与勾选 */
-  const [aiCourses, setAiCourses] = useState<TimetableCourse[]>([]);
-  const [aiSelected, setAiSelected] = useState<string[]>([]);
-  const [aiBusy, setAiBusy] = useState(false);
-  const [aiMsg, setAiMsg] = useState<string | null>(null);
-
-  /** 学习路径预检的科目勾选（默认当前科目） */
-  const [scopeCodes, setScopeCodes] = useState<string[]>(currentCourse ? [currentCourse] : []);
-  const [scope, setScope] = useState<CourseScopeResponse | null>(null);
-  const [scopeBusy, setScopeBusy] = useState(false);
-
-  const loadAi = useCallback(async (): Promise<void> => {
-    try {
-      const r = await api.aiSubjects();
-      setAiCourses(r.courses);
-      setAiSelected(r.selected);
-    } catch (e) {
-      setErr((e as Error).message);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadAi();
-  }, [loadAi]);
-
-  useEffect(() => {
-    setScopeCodes((prev) => {
-      const keep = prev.filter((c) => subjects.some((s) => s.code === c && s.active));
-      if (keep.length > 0) return keep;
-      return currentCourse ? [currentCourse] : [];
-    });
-  }, [subjects, currentCourse]);
-
-  const toggleAi = (c: string): void => {
-    setAiSelected((prev) => (prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c]));
-  };
-
-  const saveAi = async (): Promise<void> => {
-    setAiBusy(true);
-    setErr(null);
-    setAiMsg(null);
-    try {
-      const r = await api.setAiSubjects(aiSelected);
-      setAiCourses(r.courses);
-      setAiSelected(r.selected);
-      setAiMsg(r.message);
-      onChanged();
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setAiBusy(false);
-    }
-  };
 
   const submit = async (): Promise<void> => {
     setBusy(true);
@@ -156,83 +100,56 @@ export default function Subjects({
     }
   };
 
-  const runScope = async (): Promise<void> => {
-    setScopeBusy(true);
-    setErr(null);
-    try {
-      const r = await api.roadmapScope({
-        course: currentCourse,
-        courses: scopeCodes,
-        intent: "roadmap",
-      });
-      setScope(r);
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setScopeBusy(false);
-    }
-  };
-
-  const toggleScope = (c: string): void => {
-    setScopeCodes((prev) => (prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c]));
-  };
-
   return (
     <div className="page">
+      <AiSubjectsPanel onChanged={onChanged} />
+
       <section className="panel">
         <div className="row between">
-          <h2>科目</h2>
+          <h2>我的进度</h2>
           <span className="row">
             {onOpenSetup && (
               <button type="button" onClick={onOpenSetup}>
                 导入 / 重新导入课表
               </button>
             )}
-            <span className="meta">
-              {subjects.filter((s) => s.textbook_ready).length}/{subjects.length} 门课知识库就绪
-            </span>
           </span>
         </div>
-        <p className="hint">
-          一门课 = 一个科目代码 + 一个只读教材库（data/textbook/course-
-          <b>代码小写</b>.db）。进度、错题、习惯都按科目分开存，互不影响。
-          <br />
-          资料放在 <code>课程/&lt;课程简称&gt;/</code>（教材 / 参考书 / 课件），再跑{" "}
-          <code>npx tsx scripts/build-course.ts --course 简称 --code 代码</code> 建库——
-          系统不会替你编教材。
-        </p>
 
-        <div className="formrow">
-          <label className="inline">
-            <span>科目代码</span>
-            <input
-              value={code}
-              placeholder="如 DS / MATH2 / CS101"
-              maxLength={16}
-              onChange={(e) => setCode(e.target.value.toUpperCase())}
-            />
-          </label>
-          <label className="inline">
-            <span>科目名称</span>
-            <input
-              value={name}
-              placeholder="如 数据结构（不填就用代码）"
-              maxLength={60}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
-          <label className="inline grow">
-            <span>备注</span>
-            <input
-              value={note}
-              placeholder="如 教材待补 / C++ 描述版"
-              onChange={(e) => setNote(e.target.value)}
-            />
-          </label>
-          <button type="button" onClick={() => void submit()} disabled={busy || !code.trim()}>
-            {busy ? "处理中…" : "添加科目"}
-          </button>
-        </div>
+        <details className="addsubject">
+          <summary className="meta">添加科目 / 管理科目</summary>
+          <div className="formrow" style={{ marginTop: 8 }}>
+            <label className="inline">
+              <span>科目代码</span>
+              <input
+                value={code}
+                placeholder="如 DS / MATH2 / CS101"
+                maxLength={16}
+                onChange={(e) => setCode(e.target.value.toUpperCase())}
+              />
+            </label>
+            <label className="inline">
+              <span>科目名称</span>
+              <input
+                value={name}
+                placeholder="如 数据结构（不填就用代码）"
+                maxLength={60}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+            <label className="inline grow">
+              <span>备注</span>
+              <input
+                value={note}
+                placeholder="如 教材待补 / C++ 描述版"
+                onChange={(e) => setNote(e.target.value)}
+              />
+            </label>
+            <button type="button" onClick={() => void submit()} disabled={busy || !code.trim()}>
+              {busy ? "处理中…" : "添加科目"}
+            </button>
+          </div>
+        </details>
         {msg && <div className="alert okbox">{msg}</div>}
         {err && <div className="alert errbox">{err}</div>}
 
@@ -248,12 +165,6 @@ export default function Subjects({
                   </span>
                 )}
               </header>
-
-              <p className="meta">
-                {s.textbook_ready
-                  ? `知识库 ${s.chapters} 章 / ${s.chunks} 片${s.version ? ` · ${s.version}` : ""}`
-                  : `知识库未构建：npm run build:textbook（COURSE_CODE=${s.code}）`}
-              </p>
 
               <div className="stats">
                 <div className="stat">
@@ -350,117 +261,12 @@ export default function Subjects({
         </div>
       </section>
 
-      <CourseMatchPanel onChanged={onChanged} />
+      {currentCourse && <Progress course={currentCourse} onChanged={onChanged} />}
 
       <HabitInputPanel
         subjects={subjects.map((s) => ({ code: s.code, name: s.name }))}
         onChanged={onChanged}
       />
-
-      <section className="panel">
-        <div className="row between">
-          <h2>AI 辅助科目</h2>
-          <span className="meta">候选来自你的课程表 · 已勾选 {aiSelected.length} 门</span>
-        </div>
-        <p className="hint">
-          只勾你希望 AI 辅助的课。<b>qwen 只会在勾选的科目里</b>判断一道题属于哪一科；
-          没勾的课不会被分流，也不会被归档。勾选即授权，会顺手把这门课登记成科目，但
-          <b>不会替你建教材库</b>（教材/参考书/课件仍要你提供后再 build:textbook）。
-        </p>
-
-        {aiCourses.length === 0 ? (
-          <p className="hint">课程表里没有带课程代码的课。先导入课表，或在上面手工添加科目。</p>
-        ) : (
-          <div className="chips">
-            {aiCourses.map((c) => (
-              <button
-                type="button"
-                key={c.code}
-                className={`chip${aiSelected.includes(c.code) ? " on" : ""}`}
-                onClick={() => toggleAi(c.code)}
-                title={
-                  c.textbook_ready
-                    ? "知识库已就绪"
-                    : "知识库未构建：可先勾选，但要 build:textbook 后才能问教材/改错"
-                }
-              >
-                {aiSelected.includes(c.code) ? "✓ " : ""}
-                {c.name}
-                {c.textbook_ready ? "" : "（待建库）"}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="row">
-          <button type="button" onClick={() => void saveAi()} disabled={aiBusy}>
-            {aiBusy ? "保存中…" : "保存勾选"}
-          </button>
-          <span className="meta">
-            一周几次课：{aiCourses.map((c) => `${c.code}×${c.periods}`).join("、")}
-          </span>
-        </div>
-        {aiMsg && <div className="alert okbox">{aiMsg}</div>}
-      </section>
-
-      <section className="panel">
-        <h2>学习路径：调用哪些科目的知识库</h2>
-        <p className="hint">
-          答题/改错永远只用当前科目的库；学习路径可以先勾几门课，由代码判断要不要跨库检索。
-          每门课各用各的已学章节做门控，拿物理的进度过滤数据结构是错的。
-        </p>
-        <div className="chips">
-          {subjects.map((s) => (
-            <button
-              type="button"
-              key={s.code}
-              className={`chip${scopeCodes.includes(s.code) ? " on" : ""}`}
-              onClick={() => toggleScope(s.code)}
-            >
-              {s.name}
-              {s.textbook_ready ? "" : "（待建库）"}
-            </button>
-          ))}
-          <button type="button" onClick={() => void runScope()} disabled={scopeBusy}>
-            {scopeBusy ? "判断中…" : "预检"}
-          </button>
-        </div>
-
-        {scope && (
-          <div className={scope.blocked ? "alert errbox" : "alert okbox"}>
-            <p>
-              <b>{scope.reason}</b>
-            </p>
-            <p className="meta">
-              实际打开的知识库：
-              {scope.sources.length === 0
-                ? "无"
-                : scope.sources.map((s) => `${s.name}（${s.file}）`).join("、")}
-            </p>
-            {scope.retrieval.length > 0 && (
-              <p className="meta">
-                门控：
-                {scope.retrieval
-                  .map(
-                    (r) =>
-                      `${r.code} ${r.gatedChapters == null ? "未设进度" : `已学 ${r.gatedChapters} 章`}`,
-                  )
-                  .join("；")}
-              </p>
-            )}
-            {scope.warnings.length > 0 && (
-              <ul className="list">
-                {scope.warnings.map((w) => (
-                  <li key={w}>
-                    <span className="dot cat-life" />
-                    <span className="name">{w}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-      </section>
     </div>
   );
 }
