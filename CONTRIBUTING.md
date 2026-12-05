@@ -1,6 +1,6 @@
 1.配置密钥
 Copy-Item .env.example .env
-# 编辑 .env，填写 LLM_API_KEY
+编辑 .env，填写 LLM_API_KEY
 
 2. 环境自检
 npm run doctor
