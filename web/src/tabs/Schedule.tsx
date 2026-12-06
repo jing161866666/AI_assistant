@@ -250,9 +250,10 @@ export default function Schedule({
         return;
       }
       setNotice(
-        r.blocks.length === 0
-          ? `这周排不出学习块。${todoNote}${shortNote}`
-          : `建议 ${r.blocks.length} 个块，合计 ${durationLabel(r.totalMinutes)}` +
+        (r.hint ? `${r.hint} ` : "") +
+          (r.blocks.length === 0
+            ? `这周排不出学习块。${todoNote}${shortNote}`
+            : `建议 ${r.blocks.length} 个块，合计 ${durationLabel(r.totalMinutes)}` +
               todoNote +
               shortNote +
               (dropped > 0
@@ -260,7 +261,7 @@ export default function Schedule({
                     .slice(0, 2)
                     .map((d) => `${d.date} ${d.start}：${d.why}`)
                     .join("；")}${dropped > 2 ? "…" : ""}`
-                : ""),
+                : "")),
       );
     } catch (e) {
       setNotice(`排期失败：${(e as Error).message}`);

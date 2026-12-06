@@ -140,8 +140,10 @@ export interface PlanResponse {
   todoCount?: number;
   /** 本次排期实际使用的上限（单次学习 / 单次休息） */
   limits: StudyLimits;
-  /** llm = 模型方案；rule = 用户主动要的规则版；failed = 模型没排出来（不冒充规则版） */
+  /** llm = 模型方案；rule = 规则版（模型连不上时自动兜底也算 rule）；failed = 模型没排出来（不冒充） */
   source?: "llm" | "rule" | "failed";
+  /** 兜底/重试时给用户看的一句话说明（例如“模型接口连不上，已改用规则版”） */
+  hint?: string | null;
   model?: string | null;
   /** 模型给了但被代码拒掉的块与原因 */
   dropped?: Array<{ date: string; start: string; end: string; why: string }>;
