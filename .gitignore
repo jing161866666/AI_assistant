@@ -44,3 +44,6 @@ data/corpus/
 Thumbs.db
 .dev.err
 data/tmp-*
+
+# 本地诊断截图（不入库）
+shots/
