@@ -340,6 +340,20 @@ export interface SavedPlan {
 
 const TIME_ONLY = /^([01]\d|2[0-3]):[0-5]\d$/;
 
+/** 日程标题的展示上限，与 validateScheduleValues 的 40 字校验保持一致 */
+const TITLE_MAX = 40;
+
+/**
+ * 排期块落成日程时的标题：模型给的 task 是"学什么"的描述，常超 40 字。
+ * 标题超长是展示问题，不该把一整块有效日程丢掉——这里折叠空白并截断，
+ * 手动新建/编辑日程仍然按 40 字报错，让用户自己改。
+ */
+function planTitle(title?: string): string {
+  const t = (title ?? "").replace(/\s+/g, " ").trim();
+  if (!t) return "学习计划";
+  return t.length > TITLE_MAX ? `${t.slice(0, TITLE_MAX - 1)}…` : t;
+}
+
 /**
  * 用户确认后，把「排期建议」写成真实日程行。
  *
@@ -387,7 +401,7 @@ export function savePlanBlocks(db: DatabaseSync, blocks: PlanBlockInput[]): Save
     }
     try {
       const id = createSchedule(db, {
-        title: b.title?.trim() || "学习计划",
+        title: planTitle(b.title),
         type: "plan",
         category: "plan",
         course_code: b.course_code?.trim().toUpperCase() || null,
