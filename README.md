@@ -68,5 +68,7 @@ data/textbook/*.db      教材库（只读，按课程预构建）
 data/uploads/           用户原始文件
 data/exports/           导出的教师反馈报告
 ```
-
+## 四、python大作业
+主要功能已移植成python\
+演示需要内网
 
