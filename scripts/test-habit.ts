@@ -22,6 +22,18 @@ const { dropSubjectDbs, subjectDbOf } = await import("../src/memory/subject-db.j
 
 const db = getLearnerDb();
 const C = "PHY2";
+
+/** CI 用占位符 Key（LLM_BASE_URL=example.invalid）：抽取链路要真实模型，整体跳过 */
+const modelReady = !/example\.invalid|placeholder/i.test(
+  `${process.env.LLM_BASE_URL ?? ""} ${process.env.LLM_API_KEY ?? ""}`,
+);
+if (!modelReady) {
+  console.log("↷ 跳过 test:habit：当前是 CI 占位符环境（没有真实模型）");
+  db.close();
+  dropSubjectDbs();
+  for (const s of ["", "-wal", "-shm"]) rmSync(process.env.DB_PATH + s, { force: true });
+  process.exit(0);
+}
 /** 习惯现在按科目落独立库；通识习惯才在 learner.db */
 const sdb = subjectDbOf(db, C);
 

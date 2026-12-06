@@ -226,37 +226,45 @@ async function main(): Promise<void> {
   });
 
   console.log("\n【4-2】真实模型调用（判定的稳定性由上面的纯函数兜底）");
-  await check("薄膜干涉题不应判越界", async () => {
-    const g = await guardProgress("求增透膜的最小厚度", withinAnswer, learned, outline);
-    assert.equal(g.beyond.length, 0, `误判越界: ${JSON.stringify(g.beyond)}`);
-    assert.equal(g.uncertain.length, 0, `误报可能越界: ${JSON.stringify(g.uncertain)}`);
-    assert.equal(g.guard, "ok");
-  });
+  /** CI 用占位符 Key（LLM_BASE_URL=example.invalid）：跳过真实模型断言，纯函数部分照常回归 */
+  const modelReady = !/example\.invalid|placeholder/i.test(
+    `${process.env.LLM_BASE_URL ?? ""} ${process.env.LLM_API_KEY ?? ""}`,
+  );
+  if (!modelReady) {
+    console.log("  ↷ 跳过 4-2：当前是 CI 占位符环境（没有真实模型）");
+  } else {
+    await check("薄膜干涉题不应判越界", async () => {
+      const g = await guardProgress("求增透膜的最小厚度", withinAnswer, learned, outline);
+      assert.equal(g.beyond.length, 0, `误判越界: ${JSON.stringify(g.beyond)}`);
+      assert.equal(g.uncertain.length, 0, `误报可能越界: ${JSON.stringify(g.uncertain)}`);
+      assert.equal(g.guard, "ok");
+    });
 
-  /** 第 12/13 章（热学 / 热力学）没学：不管模型能不能定位到章节，都必须有信号 */
-  const thermoAnswer =
-    "热力学第一定律 $Q = \\Delta U + W$，等温过程 $\\Delta U = 0$，故 $Q = W = nRT\\ln(V_2/V_1)$。";
-  await check("用热力学（第 12/13 章，未学）必须提示越界", async () => {
-    const g = await guardProgress("理想气体等温膨胀做功多少", thermoAnswer, learned, outline);
-    const flagged = g.beyond.length + g.uncertain.length;
-    assert.ok(flagged > 0, "模型说没问题，越界信号被吞掉了");
-    assert.equal(g.guard, "ok");
-    console.log(
-      `      确定越界: ${g.beyond.map((b) => `${b.topic}(第${b.chapter_no}章)`).join("、") || "无"}；` +
-        `可能越界: ${g.uncertain.map((b) => b.topic).join("、") || "无"}`,
-    );
-  });
+    /** 第 12/13 章（热学 / 热力学）没学：不管模型能不能定位到章节，都必须有信号 */
+    const thermoAnswer =
+      "热力学第一定律 $Q = \\Delta U + W$，等温过程 $\\Delta U = 0$，故 $Q = W = nRT\\ln(V_2/V_1)$。";
+    await check("用热力学（第 12/13 章，未学）必须提示越界", async () => {
+      const g = await guardProgress("理想气体等温膨胀做功多少", thermoAnswer, learned, outline);
+      const flagged = g.beyond.length + g.uncertain.length;
+      assert.ok(flagged > 0, "模型说没问题，越界信号被吞掉了");
+      assert.equal(g.guard, "ok");
+      console.log(
+        `      确定越界: ${g.beyond.map((b) => `${b.topic}(第${b.chapter_no}章)`).join("、") || "无"}；` +
+          `可能越界: ${g.uncertain.map((b) => b.topic).join("、") || "无"}`,
+      );
+    });
 
-  await check("德布罗意（第 15 章，已学）不得算确定越界", async () => {
-    const g = await guardProgress(
-      "求电子的德布罗意波长",
-      "由 $\\lambda = h/p$，得波长与动量成反比。",
-      learned,
-      outline,
-    );
-    assert.equal(g.beyond.length, 0, `已学章节被误判: ${JSON.stringify(g.beyond)}`);
-    assert.equal(g.guard, "ok");
-  });
+    await check("德布罗意（第 15 章，已学）不得算确定越界", async () => {
+      const g = await guardProgress(
+        "求电子的德布罗意波长",
+        "由 $\\lambda = h/p$，得波长与动量成反比。",
+        learned,
+        outline,
+      );
+      assert.equal(g.beyond.length, 0, `已学章节被误判: ${JSON.stringify(g.beyond)}`);
+      assert.equal(g.guard, "ok");
+    });
+  }
 
   await check("未设进度（null）时直接放行不调用模型", async () => {
     const g = await guardProgress("任意题", "任意答案", null, outline);

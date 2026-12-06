@@ -227,7 +227,16 @@ export default function Schedule({
     setPlanning(true);
     setNotice(null);
     try {
-      const r = await api.plan(data.week, perDay, limits, mode);
+      /** 排期是只读计算，网络瞬断（服务重启/代理抖动）时重试一次，避免直接报“排期失败” */
+      let r: Awaited<ReturnType<typeof api.plan>>;
+      try {
+        r = await api.plan(data.week, perDay, limits, mode);
+      } catch (e) {
+        const msg = String((e as Error).message ?? "");
+        if (!/(fetch|network|Failed|timeout|timed out)/i.test(msg)) throw e;
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        r = await api.plan(data.week, perDay, limits, mode);
+      }
       setPlan(r.blocks);
       setLimits(r.limits);
       const dropped = r.dropped?.length ?? 0;
