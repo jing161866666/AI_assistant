@@ -902,18 +902,27 @@ def create_web_app(
             if any(s < be and e > bs for bs, be in busy_intervals_of(occs, date)):
                 skipped.append({"block": blk, "reason": "与已有安排重叠"})
                 continue
-            row = insert_schedule(
-                store,
-                title=str(blk.get("title") or blk.get("label") or "学习计划"),
-                type="plan",
-                category="plan",
-                source="generated",
-                date=date,
-                recurring=False,
-                start_time=start_time,
-                end_time=end_time,
-                flexibility=2,
-            )
+            # 模型给的 task 是描述性长句，超 40 字只截断不丢块；标题超长不该让整条日程消失
+            title = " ".join(str(blk.get("title") or blk.get("label") or "学习计划").split())
+            if len(title) > 40:
+                title = title[:39] + "…"
+            try:
+                row = insert_schedule(
+                    store,
+                    title=title,
+                    type="plan",
+                    category="plan",
+                    source="generated",
+                    date=date,
+                    recurring=False,
+                    start_time=start_time,
+                    end_time=end_time,
+                    flexibility=2,
+                )
+            except ValueError as exc:
+                # 校验失败是"这一块不合法"，不是服务端崩溃：回报原因，其余块照常写入
+                skipped.append({"block": blk, "reason": str(exc)})
+                continue
             ids.append(row.id)
             written += 1
         return {
