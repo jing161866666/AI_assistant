@@ -1,9 +1,10 @@
 import "dotenv/config";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Hit } from "../src/rag/search.js";
+import { ensureTextbookFixture } from "./fixture-textbook.js";
 
 // 与真实数据隔离：这个库只用来验证"多科目"这一层地基
 process.env.DB_PATH = "./data/test-multi.db";
@@ -14,7 +15,7 @@ process.env.DB_PATH = "./data/test-multi.db";
  * 免得数据漂移把"教材库连接缓存"这条断言变成假红。
  */
 const TB_DIR = mkdtempSync(join(tmpdir(), "dsh-textbook-"));
-copyFileSync("data/textbook/course-phy.db", join(TB_DIR, "course-phy2.db"));
+ensureTextbookFixture("data/textbook/course-phy.db", join(TB_DIR, "course-phy2.db"));
 process.env.TEXTBOOK_DIR = TB_DIR;
 
 const { getLearnerDb } = await import("../src/db/index.js");

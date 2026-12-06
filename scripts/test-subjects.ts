@@ -1,9 +1,10 @@
 import "dotenv/config";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { ensureTextbookFixture } from "./fixture-textbook.js";
 
 /**
  * 多科目框架自测（不起服务、不调模型）。
@@ -30,9 +31,8 @@ process.env.DB_PATH = `./data/test-subjects-${process.pid}.db`;
  */
 const TB_DIR = mkdtempSync(join(tmpdir(), "dsh-textbook-"));
 {
-  const src = "data/textbook/course-phy.db";
   const dst = join(TB_DIR, "course-phy2.db");
-  copyFileSync(src, dst);
+  ensureTextbookFixture("data/textbook/course-phy.db", dst);
   const tdb = new DatabaseSync(dst);
   tdb.exec("PRAGMA foreign_keys = OFF");
   tdb.exec("UPDATE course SET code = 'PHY2', name = '大学物理(B)II'");
