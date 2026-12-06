@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "study-core"
+version = "0.1.0"
+description = "AI 学习伙伴的核心逻辑 + Web 后端（Python 版）"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+web = ["fastapi>=0.110", "uvicorn>=0.29", "openai>=1.30"]
+build = ["pymupdf>=1.24", "python-docx>=1.1", "python-pptx>=0.6"]
+dev = ["fastapi>=0.110", "uvicorn>=0.29", "openai>=1.30", "httpx>=0.27", "pymupdf>=1.24", "python-docx>=1.1", "python-pptx>=0.6"]
+
+[project.scripts]
+study-core = "study_core.cli:main"
+
+[tool.setuptools]
+packages = ["study_core"]
+
+[tool.ruff]
+line-length = 100
