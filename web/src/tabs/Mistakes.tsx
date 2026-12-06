@@ -278,6 +278,14 @@ export default function Mistakes({ course }: { course?: string }) {
 
         {err && <div className="alert errbox">{err}</div>}
 
+        {/* 空态给出下一步，别让这一页变成死路 */}
+        {!busy &&
+          !err &&
+          ((mode === "course" && shown.length === 0) ||
+            (mode === "all" && groups.length === 0)) && (
+            <p className="hint">还没有错题。去「改错」提交一次，这里才会出现记录。</p>
+          )}
+
         {mode === "course" ? (
           <div className="mistakes">{shown.map(card)}</div>
         ) : (

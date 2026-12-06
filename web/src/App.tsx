@@ -12,13 +12,37 @@ import type { CourseInfo, SubjectSummary, WeekResponse } from "./types.ts";
 
 type Tab = "schedule" | "todo" | "ask" | "review" | "mistakes" | "subjects";
 
-const TABS: Array<{ key: Tab; label: string }> = [
-  { key: "schedule", label: "日程表" },
-  { key: "todo", label: "任务清单" },
-  { key: "ask", label: "问教材" },
-  { key: "review", label: "改错" },
-  { key: "mistakes", label: "错题本" },
-  { key: "subjects", label: "科目与进度" },
+const TABS: Array<{ key: Tab; label: string; icon: string }> = [
+  {
+    key: "schedule",
+    label: "日程表",
+    icon: "M7 3v3M17 3v3M4.5 8.5h15M5.5 5h13A2 2 0 0 1 20.5 7v12a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z",
+  },
+  {
+    key: "todo",
+    label: "任务清单",
+    icon: "M4.5 6.5A1.5 1.5 0 0 1 6 5h12a1.5 1.5 0 0 1 1.5 1.5v11A1.5 1.5 0 0 1 18 19H6a1.5 1.5 0 0 1-1.5-1.5v-11ZM8 12.2l2.3 2.3 4.9-5",
+  },
+  {
+    key: "ask",
+    label: "问教材",
+    icon: "M6 4h11a2 2 0 0 1 2 2v13a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM8 8.5h7M8 12.5h7",
+  },
+  {
+    key: "review",
+    label: "改错",
+    icon: "M4 20h3.7L19 8.7a2 2 0 0 0-2.8-2.8L5 17.2V20ZM14.7 7.3l2 2",
+  },
+  {
+    key: "mistakes",
+    label: "错题本",
+    icon: "M12 3.9 3.9 20h16.2L12 3.9ZM12 10v4.4M12 17.3v.1",
+  },
+  {
+    key: "subjects",
+    label: "科目与进度",
+    icon: "M12 3 3 7.5 12 12l9-4.5L12 3ZM3 12.6l9 4.5 9-4.5M3 17l9 4.5 9-4.5",
+  },
 ];
 
 /** 用户选过的科目记在本地，下次打开还是它 */
@@ -114,9 +138,11 @@ export default function App() {
 
   return (
     <div className="app">
-      <header className="top">
+      <aside className="side">
         <div className="brand">
-          <span className="logo">◉</span>
+          <span className="logo" aria-hidden="true">
+            学
+          </span>
           <div>
             <h1>AI 学习伙伴</h1>
             <p className="sub">
@@ -135,79 +161,87 @@ export default function App() {
               className={tab === t.key ? "on" : ""}
               onClick={() => setTab(t.key)}
             >
-              {t.label}
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d={t.icon} />
+              </svg>
+              <span>{t.label}</span>
               {busyTabs.has(t.key) && <span className="dot" title="后台还在跑，结果会保留" />}
             </button>
           ))}
           {/* 日程/问教材/改错由模型在勾选科目里判；错题本显式选择归档科目 */}
-          {aiCourses.length > 0 && tab === "mistakes" && (
-            <label className="meta" style={{ display: "flex", gap: 6, alignItems: "center" }}>
-              <span>科目</span>
-              <select value={course} onChange={(e) => pickCourse(e.target.value)}>
-                {aiCourses.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.name}（{c.code}）{c.textbookReady ? "" : " · 待建库"}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
         </nav>
-      </header>
 
-      {running > 0 && (
-        <div className="jobbar">
-          <span className="spin">⟳</span>
-          {jobs
-            .filter((j) => j.status === "running")
-            .map((j) => j.label)
-            .join("、")}
-          进行中 —— 可以切到别的页面继续看别的，回来结果还在
-        </div>
-      )}
+        {aiCourses.length > 0 && tab === "mistakes" && (
+          <label className="side-course">
+            <span>错题本科目</span>
+            <select value={course} onChange={(e) => pickCourse(e.target.value)}>
+              {aiCourses.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.name}（{c.code}）{c.textbookReady ? "" : " · 待建库"}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </aside>
 
-      {error && (
-        <div className="alert errbox">
-          接口出错：{error}
-          <br />
-          确认后端已启动（npm run dev），地址 http://127.0.0.1:8787
-        </div>
-      )}
+      <main className="main">
+        {running > 0 && (
+          <div className="jobbar">
+            <span className="spin">⟳</span>
+            {jobs
+              .filter((j) => j.status === "running")
+              .map((j) => j.label)
+              .join("、")}
+            进行中 —— 可以切到别的页面继续看别的，回来结果还在
+          </div>
+        )}
 
-      {tab === "schedule" &&
-        (data ? (
-          <Schedule
-            data={data}
-            loading={loading}
-            onWeek={(w) => void load(w)}
-            onRefresh={() => void load()}
+        {error && (
+          <div className="alert errbox">
+            接口出错：{error}
+            <br />
+            确认后端已启动（npm run dev），地址 http://127.0.0.1:8787
+          </div>
+        )}
+
+        {tab === "schedule" &&
+          (data ? (
+            <Schedule
+              data={data}
+              loading={loading}
+              onWeek={(w) => void load(w)}
+              onRefresh={() => void load()}
+            />
+          ) : (
+            <div className="center">加载中…</div>
+          ))}
+
+        {tab === "todo" && <TodoTab />}
+
+        {tab === "ask" && (
+          // 不传 course：后端先按勾选科目分流，判不出就只作答（不引教材）
+          <Ask course="" onPickCourse={pickCourse} />
+        )}
+        {tab === "review" && <Review course="" onSaved={() => setMkVersion((v) => v + 1)} />}
+        {tab === "mistakes" &&
+          (course ? (
+            <Mistakes key={`${mkVersion}-${course}`} course={course} />
+          ) : (
+            <div className="center">
+              先在「科目」页勾选允许 AI 辅助的课程，错题本只对这些课程开放
+            </div>
+          ))}
+        {tab === "subjects" && (
+          <Subjects
+            subjects={subjects}
+            currentCourse={course}
+            onPickCourse={pickCourse}
+            onChanged={() => void loadCourses()}
+            onOpenSetup={() => setShowSetup(true)}
           />
-        ) : (
-          <div className="center">加载中…</div>
-        ))}
-
-      {tab === "todo" && <TodoTab />}
-
-      {tab === "ask" && (
-        // 不传 course：后端先按勾选科目分流，判不出就只作答（不引教材）
-        <Ask course="" onPickCourse={pickCourse} />
-      )}
-      {tab === "review" && <Review course="" onSaved={() => setMkVersion((v) => v + 1)} />}
-      {tab === "mistakes" &&
-        (course ? (
-          <Mistakes key={`${mkVersion}-${course}`} course={course} />
-        ) : (
-          <div className="center">先在「科目」页勾选允许 AI 辅助的课程，错题本只对这些课程开放</div>
-        ))}
-      {tab === "subjects" && (
-        <Subjects
-          subjects={subjects}
-          currentCourse={course}
-          onPickCourse={pickCourse}
-          onChanged={() => void loadCourses()}
-          onOpenSetup={() => setShowSetup(true)}
-        />
-      )}
+        )}
+      </main>
 
       {(setupNeeded || showSetup) && (
         <Setup
