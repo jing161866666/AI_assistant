@@ -130,11 +130,12 @@ import {
   routeQuestion,
   type SubjectRoute,
 } from "./rag/subject-router.js";
-import { proposePlanWithLlm } from "./schedule/plan-llm.js";
+import { fillPlanGaps, proposePlanWithLlm } from "./schedule/plan-llm.js";
 import {
   addDays,
   conflictsFor,
   dateOfWeek,
+  ensureSubjectLabel,
   expandOccurrences,
   freeSlotsOn,
   getActiveTerm,
@@ -662,18 +663,44 @@ app.post<{
       todoCount = r.todoCount;
       todoShortfall = r.todoShortfall;
       if (r.ok && r.blocks.length > 0) {
-        blocks = r.blocks.map((b) => ({
+        const modelBlocks = r.blocks.map((b) => ({
           date: b.date,
           start: b.start,
           end: b.end,
           minutes: b.minutes,
           course_code: b.course_code,
           kind: b.kind,
-          label: b.task || b.reason || "",
+          label: ensureSubjectLabel(b.task || b.reason || "", b.course_code, courseNames),
           source_kind: b.source_kind,
           source_ref: b.source_ref,
           todo_id: b.todo_id,
         }));
+        // 模型常只排一两块就停（perDay=360 却只给 120）：用规则任务把缺口补进剩余空档
+        const filled = fillPlanGaps(db, r.blocks, {
+          from,
+          to,
+          perDayMinutes: perDay,
+          minChunk: 25,
+          maxChunk: limits.maxBlockMinutes,
+          breakMinutes: limits.maxBreakMinutes,
+          allow: new Set(allowCodes),
+          names: courseNames,
+        });
+        blocks = [
+          ...modelBlocks,
+          ...filled.map((b) => ({
+            date: b.date,
+            start: b.start,
+            end: b.end,
+            minutes: b.minutes,
+            course_code: b.course_code,
+            kind: b.kind,
+            label: ensureSubjectLabel(b.task, b.course_code, courseNames),
+            source_kind: b.source_kind,
+            source_ref: b.source_ref,
+            todo_id: b.todo_id,
+          })),
+        ];
         source = "llm";
       } else {
         // 模型没给出可用方案：**不偷偷用规则版冒充**。

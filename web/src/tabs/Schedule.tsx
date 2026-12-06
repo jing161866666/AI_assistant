@@ -452,7 +452,7 @@ export default function Schedule({
             <input
               type="range"
               min={30}
-              max={360}
+              max={600}
               step={30}
               value={perDay}
               onChange={(e) => setPerDay(Number(e.target.value))}

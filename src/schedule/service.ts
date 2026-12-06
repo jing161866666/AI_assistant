@@ -452,7 +452,7 @@ export interface PlannedBlock {
   minutes: number;
   /** 以下三项由偏好排期填充；旧调用方可以不看 */
   course_code?: string | null;
-  kind?: "review" | "practice" | "netcourse" | "study";
+  kind?: "preview" | "review" | "practice" | "netcourse" | "study";
   label?: string;
 }
 
@@ -609,11 +609,99 @@ export function splitMinutes(
   return raw;
 }
 
+/**
+ * 体育课不算进"每天上课 = 学习时间"的统计（用户明确要求）。
+ * 体育/体适能这类课不是脑力学习，不占学习预算。
+ */
+export function isPeCourse(title: string): boolean {
+  return /体育|体适能|体能训练/.test(title);
+}
+
+/** 实验课：它的数据处理必须排在实验结束之后 */
+export function isLabCourse(title: string): boolean {
+  return /实验/.test(title);
+}
+
+/**
+ * 当天上课分钟数（体育课除外）。
+ * 「每天上课时间也算学习时间」——排自习块时要从每日学习预算里先扣掉这一段。
+ */
+export function classMinutesOn(
+  occs: Array<{
+    date: string;
+    category: string;
+    title: string;
+    start?: string;
+    end?: string;
+  }>,
+  date: string,
+): number {
+  let total = 0;
+  for (const o of occs) {
+    if (o.date !== date || o.category !== "academic" || isPeCourse(o.title)) continue;
+    if (!o.start || !o.end) continue;
+    total += Math.max(0, toMin(o.end) - toMin(o.start));
+  }
+  return total;
+}
+
+/**
+ * 标题必须点明学科，禁止只写"第 10 章 / 3.1-3.5 题"。
+ * 模型给的 task 常只有章节号，这里补上学科名兜底（规则版标题本来就带学科）。
+ */
+export function ensureSubjectLabel(
+  text: string,
+  code: string | null | undefined,
+  names: Record<string, string>,
+): string {
+  const t = (text ?? "").trim();
+  if (!t || !code) return t;
+  const upper = code.toUpperCase();
+  const name = names[upper] ?? names[code] ?? upper;
+  if (t.includes(name) || t.toUpperCase().includes(upper)) return t;
+  return `${name}：${t}`;
+}
+
+/**
+ * 把预算按权重分给科目，但保证**每块都不小于 minChunk**：
+ * 30 分钟均分给两门课会变成 18/12，两块都短于最小块，结果一块都排不进去。
+ * 碎片并给前一块（权重最高），宁可少分几门也不产出放不下的任务。
+ */
+function splitBudget(
+  weights: Array<{ course_code: string; weight: number }>,
+  total: number,
+  minChunk: number,
+): Array<{ course_code: string; weight: number; minutes: number }> {
+  if (total < minChunk) return [];
+  const parts = splitMinutes(weights, total);
+  const out: typeof parts = [];
+  let carry = 0;
+  for (const p of parts) {
+    const m = p.minutes + carry;
+    if (m >= minChunk) {
+      out.push({ ...p, minutes: m });
+      carry = 0;
+    } else {
+      carry = m;
+    }
+  }
+  if (carry > 0 && out.length > 0) out[0]!.minutes += carry;
+  if (out.length === 0 && parts.length > 0) out.push({ ...parts[0]!, minutes: total });
+  return out;
+}
+
 export interface PlanTask {
   course_code: string | null;
-  kind: "review" | "practice" | "netcourse" | "study";
+  /** preview = 课前预习，review = 课后复习 */
+  kind: "preview" | "review" | "practice" | "netcourse" | "study";
   label: string;
   minutes: number;
+  /** 最早开始（分钟）：复习必须在课程结束之后 */
+  earliest?: number;
+  /** 最晚结束（分钟）：预习必须在课程开始之前 */
+  latest?: number;
+  /** 实验数据处理：放不下就记欠账，次日优先补 */
+  lab?: boolean;
 }
 
 export interface DayTaskOptions {
@@ -621,6 +709,8 @@ export interface DayTaskOptions {
   allow?: Set<string> | null;
   /** 之前有课但没排上复习的科目（今天优先补） */
   pending?: string[];
+  /** 之前实验课没排上数据处理（今天优先补，且不再受"实验之后"约束——实验已经过去了） */
+  pendingLab?: string[];
   /** 科目显示名（覆盖默认解析） */
   names?: Record<string, string>;
   /** 最小块（用来把"复习最多占一半"取整到块） */
@@ -657,19 +747,30 @@ export function loadCourseNames(db: DatabaseSync): Record<string, string> {
 }
 
 /**
- * 当天该排什么：
- * - 当天有课 → 优先"温习课上内容"（按那天上的课，投入占比决定各科分多少）
- * - 当天没课 → 作业 / 看网课（有可用网课的科目排"看网课"，否则"做作业"）
+ * 当天该排什么（数组顺序 = 放置优先级）：
+ * 1) 昨天实验没排上的数据处理（欠账）
+ * 2) 课前预习：必须在课程开始之前结束（**禁止课后预习**）
+ * 3) 实验数据处理：必须在实验课结束之后
+ * 4) 课后复习：必须在课程结束之后开始（**禁止课前复习**）
+ * 5) 作业 / 网课：用剩余预算
  */
 export function tasksForDay(
   db: DatabaseSync,
-  occs: Array<{ date: string; category: string; title: string; course_code?: string | null }>,
+  occs: Array<{
+    date: string;
+    category: string;
+    title: string;
+    course_code?: string | null;
+    start?: string;
+    end?: string;
+  }>,
   date: string,
   minutes: number,
   opts: DayTaskOptions = {},
 ): PlanTask[] {
   if (minutes <= 0) return [];
   const minChunk = opts.minChunk ?? 25;
+  const floorChunk = (n: number): number => Math.max(0, Math.floor(n / minChunk) * minChunk);
   const allow = opts.allow ?? null;
   const inAllow = (code: string): boolean => !allow || allow.has(code.toUpperCase());
 
@@ -680,68 +781,142 @@ export function tasksForDay(
   const weights = loadPlanWeights(db);
   const weightOf = (code: string): number =>
     weights.find((w) => w.course_code === code.toUpperCase())?.weight ?? 1;
-
-  const todayClasses = occs.filter((o) => o.date === date && o.category === "academic");
   const netcourses = loadNetcourseCourses(db);
 
-  // 今天要复习哪些课：当天有课的 + 欠账的（前一天没排上的）
-  const reviewCodes: string[] = [];
-  for (const o of todayClasses) {
-    const c = (o.course_code ?? "").toUpperCase();
-    if (c && inAllow(c) && !reviewCodes.includes(c)) reviewCodes.push(c);
+  /** 当天课程（带时间；课表行没有时间就排不了预习/复习，宁可不排） */
+  const classes = occs
+    .filter((o) => o.date === date && o.category === "academic")
+    .map((o) => ({
+      code: (o.course_code ?? "").toUpperCase(),
+      title: o.title,
+      start: o.start && /^\d{2}:\d{2}$/.test(o.start) ? toMin(o.start) : null,
+      end: o.end && /^\d{2}:\d{2}$/.test(o.end) ? toMin(o.end) : null,
+      lab: isLabCourse(o.title),
+    }))
+    .filter((c) => c.code && inAllow(c.code));
+
+  const tasks: PlanTask[] = [];
+
+  // 1) 欠账的实验数据处理：实验已经做完，今天任何空档都行
+  // 实验数据处理是硬需求（不做完实验写不了报告），不受"投入占比 0 不排"限制
+  const labCodes = [...new Set(classes.filter((c) => c.lab).map((c) => c.code))];
+  const labBudget =
+    minutes >= 2 * minChunk ? Math.max(minChunk, floorChunk(minutes / 5)) : floorChunk(minutes / 5);
+  for (const code of opts.pendingLab ?? []) {
+    const c = code.toUpperCase();
+    if (!inAllow(c) || labCodes.includes(c)) continue;
+    const m = Math.max(labBudget, minChunk);
+    tasks.push({
+      course_code: c,
+      kind: "practice",
+      label: `实验数据处理：${label(c)}`,
+      minutes: Math.min(m, minutes),
+      lab: true,
+    });
   }
+
+  // 2) 课前预习：必须在课程开始之前结束（禁止课后预习）
+  const previewBudget =
+    minutes >= 2 * minChunk ? Math.max(minChunk, floorChunk(minutes / 4)) : floorChunk(minutes / 4);
+  const previewCodes = [...new Set(classes.map((c) => c.code))].filter((c) => weightOf(c) > 0);
+  const timed = classes.filter((c) => c.start != null);
+  if (previewBudget >= minChunk && previewCodes.length > 0 && timed.length > 0) {
+    for (const s of splitBudget(
+      previewCodes.map((code) => ({ course_code: code, weight: weightOf(code) })),
+      previewBudget,
+      minChunk,
+    )) {
+      const cls = timed
+        .filter((c) => c.code === s.course_code)
+        .sort((a, b) => a.start! - b.start!)[0];
+      if (!cls) continue;
+      tasks.push({
+        course_code: s.course_code,
+        kind: "preview",
+        label: `课前预习：${label(s.course_code)}`,
+        minutes: s.minutes,
+        latest: cls.start!,
+      });
+    }
+  }
+
+  // 3) 当天的实验数据处理：必须等实验课结束之后
+  const labClasses = classes.filter((c) => c.lab && c.end != null);
+  if (labClasses.length > 0 && labBudget >= minChunk) {
+    const codes = [...new Set(labClasses.map((c) => c.code))];
+    for (const s of splitBudget(
+      codes.map((code) => ({ course_code: code, weight: 1 })),
+      labBudget,
+      minChunk,
+    )) {
+      const ends = labClasses.filter((c) => c.code === s.course_code).map((c) => c.end!);
+      if (ends.length === 0) continue;
+      tasks.push({
+        course_code: s.course_code,
+        kind: "practice",
+        label: `实验数据处理：${label(s.course_code)}`,
+        minutes: s.minutes,
+        earliest: Math.max(...ends),
+        lab: true,
+      });
+    }
+  }
+
+  // 4) 课后复习：必须在课程结束之后开始（禁止课前复习）；欠账复习当天无这门课时不限
+  const reviewCodes: string[] = [];
+  for (const c of classes) if (!reviewCodes.includes(c.code)) reviewCodes.push(c.code);
   for (const c of opts.pending ?? []) {
     const code = c.toUpperCase();
     if (inAllow(code) && !reviewCodes.includes(code)) reviewCodes.push(code);
   }
-
-  // 有课（或有欠账）→ 排温习，但**最多占当天一半**；剩下给做题/网课，
-  // 否则会出现"一天排两块温习"的怪现象（用户反馈过）。
-  if (reviewCodes.length > 0) {
+  const reviewBudget = floorChunk(minutes / 2);
+  if (reviewCodes.length > 0 && reviewBudget >= minChunk) {
     const weighted = reviewCodes
       .map((code) => ({ course_code: code, weight: weightOf(code) }))
       .filter((x) => x.weight > 0);
     if (weighted.length > 0) {
-      const reviewBudget = Math.max(0, Math.floor(minutes / 2 / minChunk) * minChunk);
-      const rest = minutes - reviewBudget;
-      const tasks: PlanTask[] = splitMinutes(weighted, reviewBudget).map((s) => ({
-        course_code: s.course_code,
-        kind: "review" as const,
-        label: `温习课上内容：${label(s.course_code)}`,
-        minutes: s.minutes,
-      }));
-      if (rest >= minChunk) {
-        const others = weights.filter((w) => w.weight > 0 && inAllow(w.course_code));
-        if (others.length > 0) {
-          tasks.push(
-            ...splitMinutes(others, rest).map((s) => ({
-              course_code: s.course_code,
-              kind: netcourses.has(s.course_code) ? ("netcourse" as const) : ("practice" as const),
-              label: netcourses.has(s.course_code)
-                ? `看网课 + 做配套练习：${label(s.course_code)}`
-                : `做作业 / 刷题：${label(s.course_code)}`,
-              minutes: s.minutes,
-            })),
-          );
-        }
+      for (const s of splitBudget(weighted, reviewBudget, minChunk)) {
+        const ends = classes
+          .filter((c) => c.code === s.course_code && c.end != null)
+          .map((c) => c.end!);
+        tasks.push({
+          course_code: s.course_code,
+          kind: "review",
+          label: `温习课上内容：${label(s.course_code)}`,
+          minutes: s.minutes,
+          ...(ends.length > 0 ? { earliest: Math.max(...ends) } : {}),
+        });
       }
-      return tasks;
     }
   }
 
-  // 没课（或复习都排不上）→ 按投入占比排作业/网课
-  const parts = weights.filter((w) => w.weight > 0 && inAllow(w.course_code));
-  if (parts.length === 0) {
-    return [{ course_code: null, kind: "study", label: "自主学习（未设置科目投入占比）", minutes }];
+  // 5) 剩余预算给作业 / 网课
+  const used = tasks.reduce((n, t) => n + t.minutes, 0);
+  const rest = Math.max(0, minutes - used);
+  if (rest >= minChunk) {
+    const parts = weights.filter((w) => w.weight > 0 && inAllow(w.course_code));
+    if (parts.length === 0) {
+      tasks.push({
+        course_code: null,
+        kind: "study",
+        label: "自主学习（未设置科目投入占比）",
+        minutes: rest,
+      });
+    } else {
+      for (const s of splitBudget(parts, rest, minChunk)) {
+        const isNet = netcourses.has(s.course_code);
+        tasks.push({
+          course_code: s.course_code,
+          kind: isNet ? "netcourse" : "practice",
+          label: isNet
+            ? `看网课 + 做配套练习：${label(s.course_code)}`
+            : `做作业 / 刷题：${label(s.course_code)}`,
+          minutes: s.minutes,
+        });
+      }
+    }
   }
-  return splitMinutes(parts, minutes).map((s) => ({
-    course_code: s.course_code,
-    kind: netcourses.has(s.course_code) ? ("netcourse" as const) : ("practice" as const),
-    label: netcourses.has(s.course_code)
-      ? `看网课 + 做配套练习：${label(s.course_code)}`
-      : `做作业 / 刷题：${label(s.course_code)}`,
-    minutes: s.minutes,
-  }));
+  return tasks;
 }
 export function slotSegments(
   slotStart: number,
@@ -789,6 +964,27 @@ export function slotSegments(
  *   - 每天总量不超过 perDayMinutes 与 week capacity 上限。
  *   - 有偏好时段时，空档按"是否落在偏好时段里"排序，优先在偏好时段学（需求 1）。
  */
+/**
+ * 在 [cursor, segEnd] 里挑第一个放得下的任务。
+ * 预习的 latest（必须课前）和复习的 earliest（必须课后）都在这里判，
+ * 所以「课前复习 / 课后预习」这种排法在规则版里不可能出现。
+ */
+export function pickTask(
+  tasks: PlanTask[],
+  cursor: number,
+  segEnd: number,
+  minChunk: number,
+): number {
+  for (let i = 0; i < tasks.length; i++) {
+    const t = tasks[i]!;
+    if (t.minutes < minChunk) continue;
+    const s0 = Math.max(cursor, t.earliest ?? 0);
+    const e0 = Math.min(segEnd, t.latest ?? 24 * 60);
+    if (e0 - s0 >= minChunk) return i;
+  }
+  return -1;
+}
+
 export function planStudy(db: DatabaseSync, opts: PlanOptions): PlannedBlock[] {
   const minChunk = opts.minChunk ?? 25;
   const limits = readStudyLimits(db);
@@ -820,26 +1016,40 @@ export function planStudy(db: DatabaseSync, opts: PlanOptions): PlannedBlock[] {
    * 记下来，第二天优先补——否则"有课却没复习"会一直发生。
    */
   const pendingReview = new Set<string>();
+  /** 实验数据处理欠账：实验课当天没排上（比如实验结束太晚），第二天补 */
+  const pendingLab = new Set<string>();
 
   for (let d = opts.from; parseDate(d) <= parseDate(opts.to); d = addDays(d, 1)) {
     // 寒暑假不排学习
     if (!isStudyAllowed(db, d)) continue;
     const wk = resolveWeek(d, term.start_date);
     const usedThisWeek = weekUsed.get(wk) ?? 0;
-    let remaining = opts.perDayMinutes;
+    // 每天上课时间也算学习时间（体育课除外）：先把上课分钟从每日预算里扣掉
+    let remaining = opts.perDayMinutes - classMinutesOn(occs, d);
     if (weekCap != null) remaining = Math.min(remaining, weekCap - usedThisWeek);
-    if (remaining <= 0) continue;
+    if (remaining <= 0) {
+      // 上课已把预算占满，但当天的实验数据处理不能就这么漏掉：记欠账，第二天补
+      for (const o of occs) {
+        if (o.date !== d || o.category !== "academic" || !isLabCourse(o.title)) continue;
+        const code = (o.course_code ?? "").toUpperCase();
+        if (!code) continue;
+        if (allow && !allow.has(code)) continue;
+        pendingLab.add(code);
+      }
+      continue;
+    }
 
     // 空档按时间顺序；偏好时段靠「段」体现（见 slotSegments），不靠改变空档顺序
     const slots = freeSlotsOn(db, occs, d, { minMinutes: minChunk })
       .filter((s) => (opts.allowPenalty ? true : s.penalty === 0))
       .sort((a, b) => toMin(a.start) - toMin(b.start));
 
-    // 今天排哪些任务：有课→温习（含欠账）；没课→作业/网课（按投入占比分）
+    // 今天排哪些任务：预习（课前）/ 实验数据处理（实验后）/ 复习（课后）/ 作业
     const tasks: PlanTask[] = usePrefs
       ? tasksForDay(db, occs, d, remaining, {
           allow,
           pending: [...pendingReview],
+          pendingLab: [...pendingLab],
           names,
           minChunk,
         })
@@ -847,16 +1057,18 @@ export function planStudy(db: DatabaseSync, opts: PlanOptions): PlannedBlock[] {
     if (tasks.length === 0) continue;
 
     let placed = 0;
-    let ti = 0;
     for (const s of slots) {
       const slotStart = toMin(s.start);
       const slotEnd = toMin(s.end);
       // 同一段空闲先排偏好时段，再排其余部分；没配偏好时就是一个整段
       for (const seg of slotSegments(slotStart, slotEnd, windows, minChunk)) {
         let cursor = seg.s;
-        // 一段空闲里可以连排多个「学 X 分钟 + 休 Y 分钟」，按任务顺序消费
-        while (cursor + minChunk <= seg.e && ti < tasks.length) {
-          const task = tasks[ti]!;
+        // 预习只能在课前、复习只能在课后，所以每排一块都要重新挑能放进当前位置的任务
+        while (cursor + minChunk <= seg.e) {
+          const idx = pickTask(tasks, cursor, seg.e, minChunk);
+          if (idx < 0) break;
+          const task = tasks[idx]!;
+          cursor = Math.max(cursor, task.earliest ?? 0);
           const room = Math.min(seg.e - cursor, maxChunk, task.minutes);
           if (room < minChunk) break;
           const block: PlannedBlock = {
@@ -874,19 +1086,24 @@ export function planStudy(db: DatabaseSync, opts: PlanOptions): PlannedBlock[] {
           placed += room;
           task.minutes -= room;
           cursor += room + breakMin;
-          if (task.minutes < minChunk) ti++;
         }
-        if (ti >= tasks.length) break;
+        if (tasks.every((t) => t.minutes < minChunk)) break;
       }
       weekUsed.set(wk, usedThisWeek + placed);
-      if (ti >= tasks.length) break;
+      if (tasks.every((t) => t.minutes < minChunk)) break;
     }
 
-    // 没排完的复习任务记成欠账，第二天优先补（有课却没复习不能就这么过去）
+    // 没排完的复习 / 实验数据处理记成欠账，第二天优先补
     for (const t of tasks) {
-      if (t.kind !== "review" || !t.course_code) continue;
-      if (t.minutes >= minChunk) pendingReview.add(t.course_code.toUpperCase());
-      else pendingReview.delete(t.course_code.toUpperCase());
+      if (!t.course_code) continue;
+      const code = t.course_code.toUpperCase();
+      if (t.kind === "review") {
+        if (t.minutes >= minChunk) pendingReview.add(code);
+        else pendingReview.delete(code);
+      } else if (t.lab) {
+        if (t.minutes >= minChunk) pendingLab.add(code);
+        else pendingLab.delete(code);
+      }
     }
   }
   return out;

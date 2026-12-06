@@ -67,7 +67,8 @@ class PlanTest(unittest.TestCase):
         c = self.client()
         body = c.post("/api/plan", json={"week": 1, "mode": "llm", "perDayMinutes": 120}).json()
         self.assertEqual(body["source"], "llm", body.get("hint"))
-        self.assertEqual(len(body["blocks"]), 1)
+        # 模型块在前；模型没排满时代码会补齐，所以数量可能多于 1
+        self.assertGreaterEqual(len(body["blocks"]), 1)
         self.assertEqual(body["blocks"][0]["todo_id"], 1)
         self.assertEqual(body["todoCount"], 1)
         self.assertEqual(body["model"], "fake-extract")

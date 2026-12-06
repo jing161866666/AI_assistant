@@ -11,6 +11,7 @@ from study_core.planning import (
     validate_proposal,
 )
 from study_core.schedule import expand_occurrences
+from study_core.timeutil import to_min
 
 TERM = AUTUMN_2026
 DAYS = build_teaching_days(TERM)
@@ -86,10 +87,16 @@ class TasksForDayTest(unittest.TestCase):
         tasks = tasks_for_day(
             occs, "2026-09-23", 120, weights=[("PHY", 1.0)], allow={"PHY"}, names={"PHY": "大学物理"}
         )
-        self.assertEqual([t.kind for t in tasks], ["review", "practice"])
-        self.assertEqual(tasks[0].minutes, 50)
-        self.assertEqual(tasks[1].minutes, 70)
+        # 有课日：预习（课前）+ 复习（课后）+ 剩余作业
+        self.assertEqual([t.kind for t in tasks], ["preview", "review", "practice"])
+        self.assertEqual(tasks[0].minutes, 25)
+        self.assertEqual(tasks[1].minutes, 50)
+        self.assertEqual(tasks[2].minutes, 45)
         self.assertIn("大学物理", tasks[0].label)
+        self.assertIn("大学物理", tasks[1].label)
+        # 预习必须在 14:00 前结束，复习必须在 15:40 后开始
+        self.assertEqual(tasks[0].latest, 14 * 60)
+        self.assertEqual(tasks[1].earliest, 15 * 60 + 40)
 
     def test_no_class_goes_to_practice(self):
         occs = occs_for()
@@ -122,20 +129,24 @@ class PlanStudyTest(unittest.TestCase):
             teaching_days=DAYS,
             weights=[("PHY", 1.0)],
             names={"PHY": "大学物理"},
-            per_day_minutes=120,
+            per_day_minutes=300,
             min_chunk=25,
             max_chunk=60,
             courses=["PHY"],
         )
-        self.assertEqual([(b.start, b.end, b.minutes) for b in blocks], [("07:00", "07:50", 50), ("07:55", "08:55", 60)])
+        self.assertGreater(len(blocks), 0, "没排出块")
         for b in blocks:
             self.assertLessEqual(b.minutes, 60)
             self.assertGreaterEqual(b.minutes, 25)
-        # 块与块之间的间隔就是休息上限
-        self.assertEqual(
-            [b2.start for b2 in blocks[1:]],
-            ["07:55"],
-        )
+        # 预习只能在 14:00 上课前，复习只能在 15:40 下课后
+        previews = [b for b in blocks if b.kind == "preview"]
+        reviews = [b for b in blocks if b.kind == "review"]
+        self.assertTrue(previews, "没排课前预习")
+        self.assertTrue(reviews, "没排课后复习")
+        for b in previews:
+            self.assertLessEqual(to_min(b.end), 14 * 60)
+        for b in reviews:
+            self.assertGreaterEqual(to_min(b.start), 15 * 60 + 40)
 
     def test_week_cap_limits_total(self):
         blocks = plan_study(
@@ -226,13 +237,74 @@ class ValidateProposalTest(unittest.TestCase):
         )
         res = self.run_guard(
             [
-                ProposedBlock("2026-09-23", "07:00", "08:00", task="A"),
-                ProposedBlock("2026-09-23", "08:00", "09:00", task="B"),
+                ProposedBlock("2026-09-21", "07:00", "08:00", task="A"),
+                ProposedBlock("2026-09-21", "08:00", "09:00", task="B"),
             ],
             opts=opts,
         )
         self.assertEqual(len(res.accepted), 1)
         self.assertIn("超过每日上限 100", res.rejected[0].why)
+
+    def test_class_minutes_count_toward_daily_cap(self):
+        # 09-23 上课 100 分钟；per_day 120 → 再排 50 分钟就超
+        opts = ProposalOptions(
+            start="2026-09-21", end="2026-09-25", per_day_minutes=120, min_chunk=25, max_chunk=60
+        )
+        res = self.run_guard(
+            [ProposedBlock("2026-09-23", "07:00", "07:50", task="A")], opts=opts
+        )
+        self.assertEqual(res.accepted, [])
+        self.assertIn("上课 100 分钟", res.rejected[0].why)
+
+    def test_preview_must_end_before_class(self):
+        # 09-23 的 PHY 课 14:00-15:40：预习排在课后空档必须被拒
+        res = self.run_guard(
+            [ProposedBlock("2026-09-23", "15:45", "16:10", task="PHY：预习", course_code="PHY", kind="preview")]
+        )
+        self.assertEqual(res.accepted, [])
+        self.assertIn("预习必须在", res.rejected[0].why)
+
+    def test_review_must_start_after_class(self):
+        res = self.run_guard(
+            [ProposedBlock("2026-09-23", "07:00", "07:50", task="PHY：复习", course_code="PHY", kind="review")]
+        )
+        self.assertEqual(res.accepted, [])
+        self.assertIn("复习必须等", res.rejected[0].why)
+
+    def test_lab_data_must_follow_lab(self):
+        rows = base_rows() + [
+            ScheduleRow(
+                id=99,
+                title="大学物理实验",
+                start_time="16:00",
+                end_time="17:00",
+                weekday=3,
+                recurring=True,
+                week_start=1,
+                week_end=18,
+                course_code="PHY",
+            )
+        ]
+        occs = expand_occurrences(
+            TERM, rows, (), DAYS, start="2026-09-21", end="2026-09-25"
+        )
+        opts = ProposalOptions(
+            start="2026-09-21", end="2026-09-25", per_day_minutes=600, min_chunk=25, max_chunk=60
+        )
+        before = validate_proposal(
+            [ProposedBlock("2026-09-23", "13:00", "13:50", task="PHY：实验数据处理", course_code="PHY")],
+            opts=opts,
+            occs=occs,
+        )
+        self.assertEqual(before.accepted, [])
+        self.assertIn("实验数据处理必须等", before.rejected[0].why)
+        after = validate_proposal(
+            [ProposedBlock("2026-09-23", "17:05", "17:55", task="PHY：实验数据处理", course_code="PHY")],
+            opts=opts,
+            occs=occs,
+        )
+        self.assertEqual(len(after.accepted), 1)
+        self.assertIn("实验数据处理", after.accepted[0].task)
 
     def test_same_day_overlap_rejected(self):
         res = self.run_guard(

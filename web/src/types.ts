@@ -121,7 +121,7 @@ export interface PlanBlock {
   minutes: number;
   /** 排期依据：属于哪门课 / 干什么（偏好排期才有） */
   course_code?: string | null;
-  kind?: "review" | "practice" | "netcourse" | "study";
+  kind?: "preview" | "review" | "practice" | "netcourse" | "study";
   label?: string;
   /** 材料来源：existing 已有 / ai_generated AI 生成 / reference_book 建议参考书 / none */
   source_kind?: "existing" | "ai_generated" | "reference_book" | "none";

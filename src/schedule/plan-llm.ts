@@ -6,11 +6,16 @@ import { preferWindowLabel, preferWindowRange, todoPlanLines } from "../memory/t
 import {
   addDays,
   busyIntervalsOf,
+  classMinutesOn,
   expandOccurrences,
   freeSlotsOn,
+  isLabCourse,
+  isPeCourse,
   listCapacity,
   listQuietWindows,
+  pickTask,
   quietWindowsFor,
+  tasksForDay,
   toMin,
   toTime,
 } from "./service.js";
@@ -26,7 +31,7 @@ import {
  * 不静默修正——用户看到的必须是"哪条没通过、为什么"。
  */
 
-export const PLAN_BLOCK_KINDS = ["review", "practice", "netcourse", "study"] as const;
+export const PLAN_BLOCK_KINDS = ["preview", "review", "practice", "netcourse", "study"] as const;
 
 /** 材料的来源：已有资源 / 让 AI 生成 / 推荐参考书 / 暂无 */
 export const SOURCE_KINDS = ["existing", "ai_generated", "reference_book", "none"] as const;
@@ -149,6 +154,13 @@ export function validateProposal(
   const tol = opts.tolerance ?? 5;
   const occs = expandOccurrences(db, opts.from, opts.to);
   const perDay = new Map<string, number>();
+  /** 每天上课分钟数（体育除外）：上课也算学习时间，要计入每日上限 */
+  const classMin = new Map<string, number>();
+  for (const o of occs) {
+    if (o.category !== "academic" || isPeCourse(o.title)) continue;
+    const n = Math.max(0, toMin(o.end) - toMin(o.start));
+    classMin.set(o.date, (classMin.get(o.date) ?? 0) + n);
+  }
   const usedPerDay = new Map<string, Array<[number, number]>>();
   const weekUsed = new Map<string, number>();
   const accepted: AcceptedBlock[] = [];
@@ -273,11 +285,83 @@ export function validateProposal(
     }
     const courseCode = b.course_code ?? todo?.course_code ?? null;
 
-    // 撞课/撞已锁定的安排
+    // 撞课/撞已锁定的安排：先判重叠，再判预习/复习时机，否则会给用户误导性的原因
     const busy = busyIntervalsOf(occs, b.date);
     if (busy.some(([bs, be]) => s < be && e > bs)) {
       rejected.push({ block: b, why: "与已有安排（课程/睡眠/已保存的计划）重叠" });
       continue;
+    }
+
+    /** 当天这门课的节次（预习/复习/实验的时机都以它为准） */
+    const sameCourseToday = occs.filter(
+      (o) =>
+        o.date === b.date &&
+        o.category === "academic" &&
+        (o.course_code ?? "").toUpperCase() === (courseCode ?? "").toUpperCase(),
+    );
+
+    /**
+     * 预习只能课前、复习只能课后（用户明确要求：禁止课前复习、禁止课后预习）。
+     * 模型不按提示词走时，这里必须把它丢回去。
+     */
+    if (b.kind === "preview" && courseCode) {
+      if (sameCourseToday.length === 0) {
+        rejected.push({
+          block: b,
+          why: "预习要排在当天这门课之前，但这一天没有这门课",
+        });
+        continue;
+      }
+      const first = Math.min(...sameCourseToday.map((o) => toMin(o.start)));
+      if (e > first) {
+        rejected.push({
+          block: b,
+          why: `预习必须在「${sameCourseToday[0]!.title}」开始（${toTime(first)}）之前结束，这块到 ${b.end}`,
+        });
+        continue;
+      }
+    }
+    if (b.kind === "review" && courseCode && sameCourseToday.length > 0) {
+      const last = Math.max(...sameCourseToday.map((o) => toMin(o.end)));
+      if (s < last) {
+        rejected.push({
+          block: b,
+          why: `复习必须等「${sameCourseToday[0]!.title}」结束（${toTime(last)}）之后开始；课前复习不允许`,
+        });
+        continue;
+      }
+    }
+
+    /**
+     * 实验数据处理：必须做完实验之后。只对非 Todo 块生效——
+     * Todo 有自己的截止日和完成情况，用户自己负责。
+     */
+    if (!todo && /实验/.test(b.task) && /数据|处理|报告|结果|误差/.test(b.task)) {
+      const code = (courseCode ?? "").toUpperCase();
+      const labs = occs.filter(
+        (o) =>
+          o.category === "academic" &&
+          isLabCourse(o.title) &&
+          (!code || (o.course_code ?? "").toUpperCase() === code) &&
+          o.date <= b.date,
+      );
+      if (labs.length === 0) {
+        rejected.push({
+          block: b,
+          why: "排期区间里没有实验课，不能排实验数据处理",
+        });
+        continue;
+      }
+      const lastLab = labs.reduce((a, c) =>
+        c.date > a.date || (c.date === a.date && toMin(c.end) > toMin(a.end)) ? c : a,
+      );
+      if (b.date === lastLab.date && s < toMin(lastLab.end)) {
+        rejected.push({
+          block: b,
+          why: `实验数据处理必须等「${lastLab.title}」结束（${lastLab.end}）之后，这块 ${b.start} 就开始了`,
+        });
+        continue;
+      }
     }
 
     // 「不想学」的时段：硬排除。提示词里已经说过，但模型仍可能排进来，
@@ -306,12 +390,15 @@ export function validateProposal(
       continue;
     }
 
-    // 每日总量
+    // 每日总量：上课时间也计入（体育课除外）
     const dayTotal = perDay.get(b.date) ?? 0;
-    if (dayTotal + minutes > opts.perDayMinutes + tol) {
+    const classMinutes = classMin.get(b.date) ?? 0;
+    if (classMinutes + dayTotal + minutes > opts.perDayMinutes + tol) {
       rejected.push({
         block: b,
-        why: `当天已排 ${dayTotal} 分钟，再加 ${minutes} 超过每日上限 ${opts.perDayMinutes}`,
+        why:
+          `当天上课 ${classMinutes} 分钟 + 已排 ${dayTotal} 分钟，再加 ${minutes} 超过每日上限 ${opts.perDayMinutes}` +
+          `（上课时间也计入学习时长，体育课除外）`,
       });
       continue;
     }
@@ -370,30 +457,42 @@ const SYSTEM = `你在给一个大学生排本周的学习日程。只输出 JSO
 
 硬约束（违反任何一条都算失败）：
 1. 只能排在给你的【空闲时段】里，绝不能和课程/睡眠重叠。
-2. 单块时长在 minChunk~maxChunk 之间，每天总时长不超过 perDayMinutes。
+2. 单块时长在 minChunk~maxChunk 之间；**每天的上课时间也算学习时间**（体育课除外），
+   也就是「上课分钟 + 当天所有自习块分钟」不能超过 perDayMinutes。
 3. 同一天的块之间不能重叠。
 4. 优先排在【偏好时段】里（用户自己说的"这个点我想学什么"最可信）。
-5. 每天有课的日子，优先排"温习课上内容"（kind=review，course_code 用那门课）；
-   没课的日子排作业/网课（kind=practice / netcourse）。
-6. 按【投入占比】分配时长：占比高的课多排，占比 0 的课（水课）一块都不排。
-7. 有网课资源（netcourse）的科目，没课日优先排 kind=netcourse。
-8. **尽量排满**：每天在不超过 perDayMinutes 的前提下多排（空档够就排 2 块，
-   别一天只给一块）；一周内每门"有课或有投入占比"的科目至少覆盖一次。
-9. 每块必须写清三件事：
-   - task：学什么（章节号/题型/题号范围，如"第 10 章 3.1-3.5 题"），**一句话，≤30 字**，别写成段落；
-   - source_kind：材料从哪来 —— existing（画像里已有的网课/教辅）/ ai_generated（让 AI 出题）/
-     reference_book（建议某本参考书）/ none；
-   - source_ref：具体名字与位置（如"CS50 第 3 讲""清华大学物理题库 第 10 章"）。
-   画像里有现成材料就用 existing；没有就自己给建议（ai_generated 或 reference_book），
-   并在 reason 里说明"这份是我建议的，你还没上传"。
-10. **不要一天排两块一样的"温习课上内容"**：复习最多占当天一半时间，
-    剩下的给做题、看网课、写代码。复习只针对当天有课的科目。
-11. **【不能学习的时段】一块都不许排**：用户明确说了那段时间不想学（午休、晚饭、通勤、洗漱）。
+5. **每块必须写清学科名**：task 以课程全名开头，写成「学科名：具体内容」
+   （如「数据结构：第 10 章 3.1-3.5 题」）。**禁止只写章节号/题号**。
+6. **预习/复习的时机是硬约束，不许反着排**：
+   - 课前只能预习（kind=preview），块必须在这门课**开始之前结束**；
+   - 课后只能复习（kind=review），块必须在这门课**结束之后开始**；
+   - **禁止课前复习、禁止课后预习课上内容**；
+   - 当天没有这门课的日子不排 review（隔天补的复习欠账除外）。
+7. 有课的日子：课前空档排预习，课后空档排复习；没课的日子排作业/网课（practice / netcourse）。
+8. **实验数据处理**（task 写「学科名：实验数据处理」）：必须排在**实验课结束之后**
+   （当天实验结束后的空档，或更晚的日子）；绝不许排在实验开始前，也不许与实验重叠。
+9. 按【投入占比】分配时长：占比高的课多排，占比 0 的课（水课）一块都不排。
+10. 有网课资源（netcourse）的科目，没课日优先排 kind=netcourse。
+11. **必须排满（允许 ±60 分钟）**：每天自习块的总分钟数目标是
+    perDayMinutes − 当天上课分钟（体育除外），差 60 分钟以内都算合格；
+    但**别一天只排 2 块 60 分钟就停**——剩余空档还够就继续排。一周内每门
+    "有课或有投入占比"的科目至少覆盖一次。
+12. 每块必须写清三件事：
+    - task：学科名 + 学什么（章节号/题型/题号范围，如「数据结构：第 10 章 3.1-3.5 题」），
+      **一句话，≤30 字**，别写成段落；
+    - source_kind：材料从哪来 —— existing（画像里已有的网课/教辅）/ ai_generated（让 AI 出题）/
+      reference_book（建议某本参考书）/ none；
+    - source_ref：具体名字与位置（如"CS50 第 3 讲""清华大学物理题库 第 10 章"）。
+    画像里有现成材料就用 existing；没有就自己给建议（ai_generated 或 reference_book），
+    并在 reason 里说明"这份是我建议的，你还没上传"。
+13. **不要一天排两块一样的复习**：复习最多占当天一半时间，
+    剩下的给做题、看网课、写代码。
+14. **【不能学习的时段】一块都不许排**：用户明确说了那段时间不想学（午休、晚饭、通勤、洗漱）。
     这些时段已经从【空闲时段】里扣掉了；你如果仍把块放进去，代码会拒收并回你原因。
     与其挤进这些时段，不如当天少排一块，并在 reason 里写"剩下的时间属于休息"。
-12. **【未完成 Todo】必须优先安排**：按截止日从早到晚处理。
-    - **Todo 优先于一切复习/网课**：当天时间不够时先砍 review/netcourse 块，
-      不许为了排复习把 Todo 挤掉；每个 Todo 都要在截止日前排够预计耗时。
+15. **【未完成 Todo】必须优先安排**：按截止日从早到晚处理。
+    - **Todo 优先于一切预习/复习/网课**：当天时间不够时先砍 preview/review/netcourse 块，
+      不许为了排预习复习把 Todo 挤掉；每个 Todo 都要在截止日前排够预计耗时。
     - 每块必须带 todo_id（就是清单里的 #编号，如 #2）。不是 Todo 的块写 null。
     - **截止日之前必须完成**：所有相关块的 date 必须**严格早于** due_date；
       排在截止日当天算违约，代码会拒收。
@@ -403,11 +502,11 @@ const SYSTEM = `你在给一个大学生排本周的学习日程。只输出 JSO
       不要写一块超长块（代码虽然会帮你切，但你自己排更可控）。
     - 截止前可用空档不够时，宁可少排并在 reason 里写清「差 X 分钟，建议提前开始或改截止日」，
       也不许排到截止日当天或期望时段之外。
-    - Todo 全部排完后，剩余空档再按投入占比安排复习/做题/网课。
+    - Todo 全部排完后，剩余空档再按投入占比安排预习/复习/做题/网课。
 
 输出格式：
-{"plan":[{"date":"2026-10-28","start":"19:00","end":"20:00","course_code":"DS","kind":"practice","todo_id":2,"task":"物理实验报告：数据处理","reason":"任务 #2 截止 10-30，期望晚上；今天 19-20 有空档"}]}
-task 要具体到学什么（章节/题型），不要写"学习"两个字。`;
+{"plan":[{"date":"2026-10-28","start":"19:00","end":"20:00","course_code":"DS","kind":"practice","todo_id":2,"task":"数据结构：第 8 章 8.1-8.3 题","reason":"任务 #2 截止 10-30，期望晚上；今天 19-20 有空档"}]}
+task 必须带学科名，并具体到学什么（章节/题型），不要只写"学习"或只写"第 10 章"。`;
 
 export interface BuildContextInput {
   from: string;
@@ -425,8 +524,12 @@ export function buildPlanContext(
 ): { text: string; days: string[]; todoCount: number } {
   const occs = expandOccurrences(db, input.from, input.to);
   const lines: string[] = [
-    `排期区间：${input.from} ~ ${input.to}；每天最多 ${input.perDayMinutes} 分钟；` +
+    `排期区间：${input.from} ~ ${input.to}；每天最多 ${input.perDayMinutes} 分钟` +
+      `（**上课时间也算进这 ${input.perDayMinutes} 分钟，体育课除外**）；` +
       `单块 ${input.minChunk}~${input.maxChunk} 分钟。`,
+    "",
+    "注意：预习只能排在当天那门课开始之前，复习只能排在当天那门课结束之后；",
+    "实验数据处理只能排在实验课结束之后；每块 task 必须带学科名。",
     "",
     "【学生画像（习惯/进度/资源）】",
     input.profileText.slice(0, 2600),
@@ -538,13 +641,115 @@ export function buildPlanContext(
       .map((s) => `${s.start}-${s.end}`);
     const classes = occs
       .filter((o) => o.date === d && o.category === "academic")
-      .map((o) => `${o.start}-${o.end} ${o.title}`);
+      .map(
+        (o) =>
+          `${o.start}-${o.end} ${o.title}${isLabCourse(o.title) ? "（实验）" : ""}` +
+          (isPeCourse(o.title) ? "（体育，不计学习时长）" : ""),
+      );
+    const classMinutes = classMinutesOn(occs, d);
     lines.push(
       `${d}：${classes.length > 0 ? `有课（${classes.join("；")}）` : "没课"}；` +
+        `上课已占 ${classMinutes} 分钟（计入学习时长，今天还需自习 ` +
+        `${Math.max(0, input.perDayMinutes - classMinutes)} 分钟）；` +
         `空档 ${free.length > 0 ? free.join("、") : "无"}`,
     );
   }
   return { text: lines.join("\n"), days, todoCount: todo.count };
+}
+
+/** 把 busy 区间取补集：返回 [0,1440) 里长度 ≥ minChunk 的空闲段 */
+function gapSegments(busy: Array<[number, number]>, minChunk: number): Array<[number, number]> {
+  const merged = [...busy].sort((a, b) => a[0] - b[0]);
+  const out: Array<[number, number]> = [];
+  let cursor = 0;
+  for (const [s, e] of merged) {
+    if (s - cursor >= minChunk) out.push([cursor, s]);
+    cursor = Math.max(cursor, e);
+  }
+  if (24 * 60 - cursor >= minChunk) out.push([cursor, 24 * 60]);
+  return out;
+}
+
+export interface FillGapsInput {
+  from: string;
+  to: string;
+  perDayMinutes: number;
+  minChunk: number;
+  maxChunk: number;
+  /** 块之间至少留几分钟休息 */
+  breakMinutes?: number;
+  allow: Set<string> | null;
+  names: Record<string, string>;
+}
+
+/**
+ * 模型经常只排一两块就停（perDay=360 却每天只给 120）。
+ * 这里用规则版的任务生成逻辑，把「perDay - 上课 - 已排」的缺口补进剩余空档；
+ * reason 标明「模型没排满，自动补齐」，用户能看出来源。
+ */
+export function fillPlanGaps(
+  db: DatabaseSync,
+  accepted: AcceptedBlock[],
+  input: FillGapsInput,
+): AcceptedBlock[] {
+  const occs = expandOccurrences(db, input.from, input.to);
+  const breakMin = Math.max(0, input.breakMinutes ?? 5);
+  /** 用户不要求严丝合缝：最终比目标少 60 分钟以内都算排满，不用再补 */
+  const tol = 60;
+  const out: AcceptedBlock[] = [];
+
+  for (let d = input.from; d <= input.to; d = addDays(d, 1)) {
+    const dayBlocks = accepted.filter((a) => a.date === d);
+    const placed = dayBlocks.reduce((n, a) => n + a.minutes, 0);
+    const remaining = input.perDayMinutes - classMinutesOn(occs, d) - placed;
+    // 只补「缺口减掉 60 分钟容差」的部分
+    const need = remaining - tol;
+    if (need < input.minChunk) continue;
+
+    const quiet = quietWindowsFor(db, d);
+    const busy: Array<[number, number]> = [
+      ...busyIntervalsOf(occs, d),
+      ...dayBlocks.map((a) => [toMin(a.start), toMin(a.end)] as [number, number]),
+      ...quiet.map((q) => [q.startMin, q.endMin] as [number, number]),
+    ];
+    const tasks = tasksForDay(db, occs, d, remaining, {
+      allow: input.allow,
+      names: input.names,
+      minChunk: input.minChunk,
+    });
+    if (tasks.length === 0) continue;
+
+    let left = need;
+    for (const [gs, ge] of gapSegments(busy, input.minChunk)) {
+      let cursor = gs;
+      while (left >= input.minChunk && cursor + input.minChunk <= ge) {
+        const idx = pickTask(tasks, cursor, ge, input.minChunk);
+        if (idx < 0) break;
+        const task = tasks[idx]!;
+        cursor = Math.max(cursor, task.earliest ?? 0);
+        const room = Math.min(ge - cursor, input.maxChunk, task.minutes, left);
+        if (room < input.minChunk) break;
+        out.push({
+          date: d,
+          start: toTime(cursor),
+          end: toTime(cursor + room),
+          minutes: room,
+          course_code: task.course_code,
+          kind: task.kind,
+          task: task.label,
+          source_kind: "none",
+          source_ref: "",
+          reason: "模型没排满，自动补齐",
+          todo_id: null,
+        });
+        task.minutes -= room;
+        left -= room;
+        cursor += room + breakMin;
+      }
+      if (left < input.minChunk) break;
+    }
+  }
+  return out;
 }
 
 /** 本机今天（与 server 的 localToday 同口径，避免 UTC 差一天） */

@@ -40,7 +40,8 @@ db.prepare(
 const opts = {
   from: T0,
   to: addDays(T0, 6),
-  perDayMinutes: 120,
+  // 周一上课 90 分钟也计入学习时长，perDay 给够才能单测「撞课/上限」这些分支
+  perDayMinutes: 400,
   minChunk: 25,
   maxChunk: 60,
   weekCap: null,
@@ -109,10 +110,20 @@ await check("超每日上限被拒（连给 3 个 60 分钟，只收 2 个）", 
       blk({ start: "20:05", end: "21:05" }),
       blk({ start: "21:10", end: "22:10" }),
     ],
-    opts,
+    // 上课 90 + 两个 60 = 210，再给第三个就超
+    { ...opts, perDayMinutes: 210 },
   );
   assert.equal(r.accepted.length, 2, `实际收下 ${r.accepted.length}`);
   assert.ok(r.rejected[0]?.why.includes("每日上限"));
+});
+
+await check("上课时间计入每日上限（90 分钟课 + 60 分钟块 > 120）", () => {
+  const r = validateProposal(db, [blk({ start: "19:00", end: "20:00" })], {
+    ...opts,
+    perDayMinutes: 120,
+  });
+  assert.equal(r.accepted.length, 0);
+  assert.ok(r.rejected[0]?.why.includes("上课 90 分钟"), r.rejected[0]?.why);
 });
 
 await check("同一天块互相重叠被拒", () => {
@@ -135,6 +146,58 @@ await check("时间格式不对被拒（模型偶尔给 7:00）", () => {
   const r = validateProposal(db, [blk({ start: "7:00", end: "8:00" })], opts);
   assert.equal(r.accepted.length, 0);
   assert.ok(r.rejected[0]?.why.includes("格式"));
+});
+
+await check("预习排在课后被拒（禁止课后预习）", () => {
+  const r = validateProposal(db, [blk({ kind: "preview", start: "21:00", end: "21:25" })], opts);
+  assert.equal(r.accepted.length, 0);
+  assert.ok(r.rejected[0]?.why.includes("预习必须在"), r.rejected[0]?.why);
+});
+
+await check("复习排在课前被拒（禁止课前复习）", () => {
+  const r = validateProposal(db, [blk({ kind: "review", start: "07:00", end: "07:25" })], opts);
+  assert.equal(r.accepted.length, 0);
+  assert.ok(r.rejected[0]?.why.includes("复习必须等"), r.rejected[0]?.why);
+});
+
+await check("实验数据处理排在实验之前被拒", () => {
+  const wed = addDays(T0, 2);
+  db.prepare(
+    `INSERT INTO schedule (title, type, category, course_code, weekday, start_time, end_time,
+       recurring, week_start, week_end, week_parity, flexibility)
+     VALUES ('大学物理实验','lab','academic','PHY',3,'14:00','17:00',1,1,20,'all',0)`,
+  ).run();
+  const before = validateProposal(
+    db,
+    [
+      blk({
+        date: wed,
+        start: "13:00",
+        end: "13:25",
+        course_code: "PHY",
+        kind: "practice",
+        task: "PHY：实验数据处理",
+      }),
+    ],
+    opts,
+  );
+  assert.equal(before.accepted.length, 0);
+  assert.ok(before.rejected[0]?.why.includes("实验数据处理必须等"), before.rejected[0]?.why);
+  const after = validateProposal(
+    db,
+    [
+      blk({
+        date: wed,
+        start: "17:10",
+        end: "17:35",
+        course_code: "PHY",
+        kind: "practice",
+        task: "PHY：实验数据处理",
+      }),
+    ],
+    opts,
+  );
+  assert.equal(after.accepted.length, 1);
 });
 
 console.log("\n【2】模型失败 / 给坏块时的行为");

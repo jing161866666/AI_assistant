@@ -69,7 +69,7 @@ from .repo_schedule import (
 from .repo_subject import get_subject, list_subjects, register_subject, set_active, set_ai_subjects
 from .repo_term import active_term, import_calendar, teaching_days
 from .repo_todo import create_todo, delete_todo, list_todos, set_done, update_todo
-from .planning import parse_investment, plan_study
+from .planning import ensure_subject_label, fill_plan_gaps, parse_investment, plan_study
 from .schedule import (
     busy_intervals_of,
     detect_conflicts,
@@ -687,6 +687,7 @@ def create_web_app(
                 limits=limits,
                 weights=weights,
                 names=names,
+                courses=allow_codes,
                 per_day_minutes=per_day,
                 max_block_minutes=block_cap,
                 max_break_minutes=break_cap,
@@ -753,7 +754,7 @@ def create_web_app(
                     for s in result["todoShortfall"]
                 ]
                 if result["ok"] and result["blocks"]:
-                    blocks = [
+                    model_blocks = [
                         {
                             "date": blk.date,
                             "start": blk.start,
@@ -761,12 +762,52 @@ def create_web_app(
                             "minutes": blk.minutes,
                             "course_code": blk.course_code,
                             "kind": blk.kind,
-                            "label": blk.task or blk.reason or "",
+                            "label": ensure_subject_label(
+                                blk.task or blk.reason or "", blk.course_code, names
+                            ),
                             "source_kind": blk.source_kind,
                             "source_ref": blk.source_ref,
                             "todo_id": blk.todo_id,
                         }
                         for blk in result["blocks"]
+                    ]
+                    # 模型常只排一两块就停：用规则任务把缺口补进剩余空档（±60 分钟容差）
+                    plan_occs = expand_occurrences(
+                        term,
+                        list_schedules(store),
+                        list_exceptions(store),
+                        teaching_days(store, start, end),
+                        start=start,
+                        end=end,
+                    )
+                    filled = fill_plan_gaps(
+                        result["blocks"],
+                        start=start,
+                        end=end,
+                        per_day_minutes=per_day,
+                        min_chunk=25,
+                        max_chunk=block_cap,
+                        break_minutes=break_cap,
+                        occs=plan_occs,
+                        prefs=list_preferences(store),
+                        weights=weights,
+                        names=names,
+                        allow=set(allow_codes),
+                    )
+                    blocks = model_blocks + [
+                        {
+                            "date": b.date,
+                            "start": b.start,
+                            "end": b.end,
+                            "minutes": b.minutes,
+                            "course_code": b.course_code,
+                            "kind": b.kind,
+                            "label": ensure_subject_label(b.task, b.course_code, names),
+                            "source_kind": b.source_kind,
+                            "source_ref": b.source_ref,
+                            "todo_id": b.todo_id,
+                        }
+                        for b in filled
                     ]
                     source = "llm"
                 else:

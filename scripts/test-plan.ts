@@ -141,13 +141,28 @@ addClass("DS", "数据结构", 1, "08:00", "09:30"); // 周一
 addHabit("investment", "数据结构", "0.6", "DS");
 addHabit("investment", "大学物理(B)II", "0.4", "PHY2");
 
-check("周一的计划是 review，且点名那门课", () => {
-  const b = plan({}).filter((x) => x.date === T0);
+check("周一上课 90 分钟也计入学习时长，perDay=120 时只剩 30 分钟可排", () => {
+  const b = plan({ perDayMinutes: 120 }).filter((x) => x.date === T0);
+  const total = b.reduce((n, x) => n + x.minutes, 0);
+  assert.ok(total <= 30, `上课 90 分钟后不该再排超过 30 分钟，实际 ${total}`);
+  assert.ok(b.length > 0, "上课后还剩 30 分钟，应排一块");
+});
+
+check("周一（上限调大后）：预习在课前、复习在课后，且点名那门课", () => {
+  const b = plan({ perDayMinutes: 240 }).filter((x) => x.date === T0);
   assert.ok(b.length > 0, "周一没排东西");
   const reviews = b.filter((x) => x.kind === "review");
   assert.ok(reviews.length > 0, "周一有课却没排温习");
   assert.ok(reviews[0]?.label?.includes("数据结构"), reviews[0]?.label ?? "");
-  // 复习不能一边倒：最多占当天一半（用户反馈过"温习时间太多"）
+  // 复习只能在课后：数据结构 08:00-09:30
+  for (const r of reviews) {
+    assert.ok(toMin(r.start) >= toMin("09:30"), `复习 ${r.start} 排到课前了`);
+  }
+  // 预习只能在课前
+  for (const p of b.filter((x) => x.kind === "preview")) {
+    assert.ok(toMin(p.end) <= toMin("08:00"), `预习 ${p.start}-${p.end} 排到课后了`);
+  }
+  // 复习不能一边倒：最多占当天一半
   const reviewMin = reviews.reduce((n, x) => n + x.minutes, 0);
   const totalMin = b.reduce((n, x) => n + x.minutes, 0);
   assert.ok(reviewMin <= Math.floor(totalMin / 2), `温习 ${reviewMin}/${totalMin} 分钟，超过一半`);
@@ -262,6 +277,41 @@ check("没课且没有任何投入配置时给出兜底任务（不静默丢时�
   assert.equal(t.length, 1);
   assert.equal(t[0]?.kind, "study");
   assert.equal(t[0]?.minutes, 60);
+});
+
+check("预习只排课前、复习只排课后（禁止反着排）", () => {
+  const occs = [
+    {
+      date: T0,
+      category: "academic",
+      title: "数据结构",
+      course_code: "DS",
+      start: "10:00",
+      end: "11:30",
+    },
+  ];
+  const t = tasksForDay(db, occs, T0, 120);
+  const preview = t.find((x) => x.kind === "preview");
+  const review = t.find((x) => x.kind === "review");
+  assert.equal(preview?.latest, 10 * 60, "预习没有「课程开始前」的上限");
+  assert.equal(review?.earliest, 11 * 60 + 30, "复习没有「课程结束后」的下限");
+});
+
+check("实验数据处理必须排在实验结束之后", () => {
+  const occs = [
+    {
+      date: T0,
+      category: "academic",
+      title: "大学物理实验",
+      course_code: "PHY2",
+      start: "14:00",
+      end: "17:00",
+    },
+  ];
+  const t = tasksForDay(db, occs, T0, 180);
+  const lab = t.find((x) => x.lab);
+  assert.ok(lab, "实验课没生成数据处理任务");
+  assert.equal(lab?.earliest, 17 * 60, "实验数据处理没被限制在实验结束之后");
 });
 
 check("周几推算没被改动", () => {

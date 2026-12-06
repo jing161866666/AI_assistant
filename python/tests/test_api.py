@@ -117,7 +117,8 @@ class ApiTest(unittest.TestCase):
             json={
                 "start": "2026-09-23",
                 "end": "2026-09-23",
-                "per_day_minutes": 60,
+                # 上课 100 分钟也计入学习时长，per_day 给够才能排出预习/复习
+                "per_day_minutes": 300,
                 "courses": ["PHY"],
                 "weights": {"PHY": 1.0},
             },
@@ -125,7 +126,15 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         blocks = r.json()["blocks"]
         self.assertTrue(blocks)
-        self.assertEqual(blocks[0]["kind"], "review")
+        kinds = {b["kind"] for b in blocks}
+        self.assertIn("preview", kinds)
+        self.assertIn("review", kinds)
+        # 预习只能在 14:00 前，复习只能在 15:40 后
+        for b in blocks:
+            if b["kind"] == "preview":
+                self.assertLessEqual(b["end"], "14:00")
+            if b["kind"] == "review":
+                self.assertGreaterEqual(b["start"], "15:40")
 
     def test_search_needs_textbook_dir(self):
         r = self.client.get("/api/search", params={"file": "course-phy.db", "q": "干涉"})
