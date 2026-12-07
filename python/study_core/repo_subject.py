@@ -51,7 +51,7 @@ def register_subject(
              ai_enabled = COALESCE(?, subject.ai_enabled),
              note = COALESCE(excluded.note, subject.note),
              updated_at = datetime('now')""",
-        (key, name.strip(), textbook_file, 1 if ai_enabled else 0, note, None if ai_enabled is None else (1 if ai_enabled else 0)),
+        (key, name.strip(), textbook_file, 1 if ai_enabled is None or ai_enabled else 0, note, None if ai_enabled is None else (1 if ai_enabled else 0)),
     )
     store.event("subject_registered", ref_type="subject", payload={"code": key})
     return get_subject(store, key)  # type: ignore[return-value]

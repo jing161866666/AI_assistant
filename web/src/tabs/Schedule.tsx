@@ -425,10 +425,15 @@ export default function Schedule({
   return (
     <div className="schedule">
       <header className="view-heading">
-        <div><p className="eyebrow">{data.from.slice(0, 4)} 年</p><h2>日程</h2></div>
-        <div className="calendar-period" aria-label="当前显示周">
+        <div>
+          <p className="eyebrow">{data.from.slice(0, 4)} 年</p>
+          <h2>日程</h2>
+        </div>
+        <div className="calendar-period">
           <strong>{weekDateLabel(data.from, data.to)}</strong>
-          <span>第 {data.week} 周，共 {data.term.total_weeks} 周</span>
+          <span>
+            第 {data.week} 周，共 {data.term.total_weeks} 周
+          </span>
         </div>
       </header>
       <div className="bar">
@@ -449,31 +454,79 @@ export default function Schedule({
         </div>
 
         <div className="planbar">
-          <button type="button" className="primary" onClick={() => void runPlan("llm")} disabled={planning}>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => void runPlan("llm")}
+            disabled={planning}
+          >
             {planning ? "安排中…" : "AI 安排"}
           </button>
-          <details className="schedule-menu" onKeyDown={(e) => { if (e.key === "Escape") e.currentTarget.open = false; }}>
-            <summary>日程操作 <span aria-hidden="true">⌄</span></summary>
+          <details
+            className="schedule-menu"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") e.currentTarget.open = false;
+            }}
+          >
+            <summary>
+              日程操作 <span aria-hidden="true">⌄</span>
+            </summary>
             <div className="schedule-menu-list">
-              <button type="button" onClick={(e) => {
-                e.currentTarget.closest('details')?.removeAttribute('open');
-                const monday = data.days[0]; if (monday) openAdd(monday);
-              }}>新建日程</button>
-              <button type="button" disabled={planning} onClick={(e) => {
-                e.currentTarget.closest('details')?.removeAttribute('open'); void runPlan("rule");
-              }}>按规则安排</button>
-              <button type="button" className="schedule-menu-danger" disabled={clearing} onClick={(e) => {
-                e.currentTarget.closest('details')?.removeAttribute('open'); void clearOccupiable();
-              }}>{clearing ? "正在清理…" : "清除可调整日程"}</button>
-              <label className="schedule-daily-limit">每日学习 <b>{perDay} 分钟</b>
-                <input aria-label="每日学习分钟数" type="range" min={30} max={600} step={30} value={perDay} onChange={(e) => setPerDay(Number(e.target.value))} />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.closest("details")?.removeAttribute("open");
+                  const monday = data.days[0];
+                  if (monday) openAdd(monday);
+                }}
+              >
+                新建日程
+              </button>
+              <button
+                type="button"
+                disabled={planning}
+                onClick={(e) => {
+                  e.currentTarget.closest("details")?.removeAttribute("open");
+                  void runPlan("rule");
+                }}
+              >
+                按规则安排
+              </button>
+              <button
+                type="button"
+                className="schedule-menu-danger"
+                disabled={clearing}
+                onClick={(e) => {
+                  e.currentTarget.closest("details")?.removeAttribute("open");
+                  void clearOccupiable();
+                }}
+              >
+                {clearing ? "正在清理…" : "清除可调整日程"}
+              </button>
+              <label className="schedule-daily-limit">
+                每日学习 <b>{perDay} 分钟</b>
+                <input
+                  aria-label="每日学习分钟数"
+                  type="range"
+                  min={30}
+                  max={600}
+                  step={30}
+                  value={perDay}
+                  onChange={(e) => setPerDay(Number(e.target.value))}
+                />
               </label>
             </div>
           </details>
-          {plan && plan.length > 0 && <>
-            <button type="button" onClick={savePlan} disabled={savingPlan}>{savingPlan ? "保存中…" : `保存安排（${plan.length} 项）`}</button>
-            <button type="button" onClick={() => setPlan(null)}>取消安排</button>
-          </>}
+          {plan && plan.length > 0 && (
+            <>
+              <button type="button" onClick={savePlan} disabled={savingPlan}>
+                {savingPlan ? "保存中…" : `保存安排（${plan.length} 项）`}
+              </button>
+              <button type="button" onClick={() => setPlan(null)}>
+                取消安排
+              </button>
+            </>
+          )}
           <span className="save-status" role="status" aria-live="polite">
             {notice === "已保存" ? "✓ 已保存" : ""}
           </span>
@@ -516,7 +569,6 @@ export default function Schedule({
           <i className="dot pastdot" />
           已过去
         </span>
-        
       </div>
 
       {draft && (
@@ -768,7 +820,9 @@ function DayCol({
           if (e.kind === "gap") {
             return e.warning ? (
               <div className="gap warn" key={key}>
-                <span className="gw">{spanLabel(e.start, e.end)} {e.warning}</span>
+                <span className="gw">
+                  {spanLabel(e.start, e.end)} {e.warning}
+                </span>
               </div>
             ) : null;
           }
@@ -839,7 +893,9 @@ function DayCol({
               ))}
             </ul>
           </details>
-        ) : <span>暂无空闲</span>}
+        ) : (
+          <span>暂无空闲</span>
+        )}
         <button type="button" className="addbtn" onClick={() => onAdd(day)}>
           ＋ 添加
         </button>

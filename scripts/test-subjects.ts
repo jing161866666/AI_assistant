@@ -253,7 +253,7 @@ check("改科目名不影响 course_code 与记忆", () => {
   assert.equal(renamed.progress.maxChapterNo, 1);
 });
 
-console.log("\n【7】AI 辅助科目：候选来自课程表，qwen 只在勾选集合里选");
+console.log("\n【7】科目候选：登记启用科目参与分流，旧勾选接口仍兼容");
 // 课程表：导入课表是候选科目的来源。NODB = 还没有教材库的新课。
 const NODB = "NODB";
 const insSchedule = db.prepare(
@@ -290,25 +290,25 @@ check("勾选会自动登记课程表里的科目（不建库）", () => {
   assert.equal(sub.name, "新课没有教材库", "名称应取自课程表");
 });
 
-check("候选集合只含勾选的科目", () => {
+check("候选集合包含全部登记启用的科目", () => {
   const codes = aiCandidates(db)
     .map((c) => c.code)
     .sort();
-  assert.deepEqual(codes, [PHY, "PROB", NODB].sort());
-  // 没勾的 DS 不能进候选
-  assert.ok(!codes.includes(DS));
+  assert.deepEqual(codes, [PHY, "PROB", NODB, DS].sort());
+  // 已登记启用的 DS 即使没勾选旧开关也可以进候选
+  assert.ok(codes.includes(DS));
 });
 
 throws("课程表里没有的科目不能勾选", () => setAiSubjects(db, ["NOTINCLASS"]), /不在课程表里/);
 
-check("路由提示词只列勾选科目，并明确禁止默认当前科目", () => {
+check("路由提示词列出登记启用科目，并明确禁止默认当前科目", () => {
   const routing = buildRoutingContext(db, { code: PHY, name: "大学物理(B)II" });
   assert.match(routing.text, /当前科目：PHY2 大学物理\(B\)II/);
   assert.match(routing.text, /PROB/);
   assert.match(routing.text, new RegExp(NODB));
-  assert.doesNotMatch(routing.text, /DS 数据结构/);
+  assert.match(routing.text, /DS 数据结构/);
   assert.match(routing.text, /不要因为「当前科目」是它/);
-  assert.equal(routing.candidates.length, 3);
+  assert.equal(routing.candidates.length, 4);
 });
 
 check("subject_guess 白名单校验：代码/名称/带代码的文本都认", () => {
@@ -323,9 +323,9 @@ check("subject_guess 白名单校验：代码/名称/带代码的文本都认", 
   assert.equal(matchSubjectGuess("物理 PHY2", candidates)?.code, PHY);
 });
 
-check("unsure / 未勾选科目 / 自造代码一律不认", () => {
+check("unsure / 未登记科目 / 自造代码一律不认", () => {
   const candidates = aiCandidates(db);
-  for (const bad of ["", "unsure", "unknown", "DS", "不存在的课"]) {
+  for (const bad of ["", "unsure", "unknown", "UNREGISTERED", "不存在的课"]) {
     assert.equal(matchSubjectGuess(bad, candidates), null, `不该认 ${bad}`);
   }
 });
@@ -352,14 +352,14 @@ check("模型说 unsure 时落未归类，不硬塞当前科目", () => {
   assert.match(route.reason, /未归类/);
 });
 
-check("全部取消勾选后候选为空，路由不再猜", () => {
+check("取消旧 AI 勾选不会移除已登记的分流候选", () => {
   setAiSubjects(db, []);
-  assert.deepEqual(aiCandidates(db), []);
+  assert.equal(aiCandidates(db).length, 4);
   const routing = buildRoutingContext(db, { code: PHY, name: "大学物理(B)II" });
-  assert.match(routing.text, /还没有勾选任何允许 AI 辅助的科目/);
+  assert.match(routing.text, /DS 数据结构/);
 });
 
-console.log("\n【9】进度与错题本只对勾选 AI 辅助的科目开放");
+console.log("\n【9】旧 AI 标志兼容接口（不再用作本地数据权限）");
 setAiSubjects(db, [PHY, "PROB"]);
 
 check("isAiSubject 只认启用且勾选 AI 的科目", () => {

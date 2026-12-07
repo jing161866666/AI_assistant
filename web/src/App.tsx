@@ -108,10 +108,10 @@ export default function App() {
       }
       const saved = localStorage.getItem(COURSE_KEY) ?? "";
       /**
-       * 进度与错题本只开放"勾选允许 AI 辅助"的科目：
-       * 选择器与默认科目都从 aiCourses 里挑，没勾的课即使有教材库也不选。
+       * 进度与错题本展示全部启用科目：
+       * AI 开关只控制模型辅助，不限制本地进度与错题查看。
        */
-      const pool = list.filter((c) => c.aiEnabled);
+      const pool = list.filter((c) => c.active);
       const pick =
         pool.find((c) => c.code === saved && c.textbookReady)?.code ??
         pool.find((c) => c.code === r.defaultCourse && c.textbookReady)?.code ??
@@ -120,7 +120,7 @@ export default function App() {
         "";
       setCourse(pick);
       if (!pick) {
-        setError(list.length === 0 ? "还没有科目" : "还没有勾选 AI 辅助科目");
+        setError(list.length === 0 ? "还没有科目" : "还没有可用科目");
       }
     } catch (e) {
       setError((e as Error).message);
@@ -141,15 +141,23 @@ export default function App() {
     localStorage.setItem(COURSE_KEY, code);
   };
 
-  /** 进度/错题本的可选科目：只含用户勾选允许 AI 辅助的课 */
-  const aiCourses = courses.filter((c) => c.aiEnabled);
+  /** 进度/错题本的可选科目：全部启用的课程 */
+  const aiCourses = courses.filter((c) => c.active);
 
   return (
     <div className="app">
       <aside className="side">
         <div className="brand" title="AI 学习伙伴">
           <span className="logo" aria-hidden="true">
-            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+            <svg
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
               <path d="M12 5.5C9 3.8 5.5 4 3 5v14c3-1 6-1 9 .5 3-1.5 6-1.5 9-.5V5c-2.5-1-6-1.2-9 .5ZM12 5.5v14M6 8h3M15 8h3" />
             </svg>
           </span>
@@ -176,13 +184,14 @@ export default function App() {
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d={t.icon} />
               </svg>
-              <span className="nav-tooltip" aria-hidden="true">{t.label}</span>
+              <span className="nav-tooltip" aria-hidden="true">
+                {t.label}
+              </span>
               {busyTabs.has(t.key) && <span className="dot" title="后台还在跑，结果会保留" />}
             </button>
           ))}
           {/* 日程/问教材/改错由模型在勾选科目里判；错题本显式选择归档科目 */}
         </nav>
-
       </aside>
 
       <main className="main">
@@ -241,17 +250,17 @@ export default function App() {
           (course ? (
             <Mistakes key={`${mkVersion}-${course}`} course={course} />
           ) : (
-            <div className="center">
-              先在「科目」页勾选允许 AI 辅助的课程，错题本只对这些课程开放
-            </div>
+            <div className="center">先在「科目与进度」页添加科目</div>
           ))}
         {tab === "subjects" && (
           <Subjects
             subjects={subjects}
-            currentCourse={course}
             onPickCourse={pickCourse}
             onChanged={() => void loadCourses()}
-            onOpenSetup={() => setShowSetup(true)}
+            onOpenMistakes={(code) => {
+              pickCourse(code);
+              setTab("mistakes");
+            }}
           />
         )}
       </main>

@@ -5,7 +5,7 @@ import { getLlmConfig } from "../llm/models.js";
 import { type AiCandidate, aiCandidates } from "../memory/subjects.js";
 
 /**
- * 科目分流：用户勾选允许 AI 辅助的科目，qwen 只能在这个集合里挑一个最可能的。
+ * 科目分流：已登记并启用的科目，qwen 只能在这个集合里挑一个最可能的。
  *
  * 分工（AGENTS 第一节）：
  *   "这道题属于哪一科" = 判断 → 模型。
@@ -18,7 +18,7 @@ import { type AiCandidate, aiCandidates } from "../memory/subjects.js";
 export interface RoutingContext {
   /** 直接拼进 profileText 的提示词段落 */
   text: string;
-  /** 用户勾选的候选科目（qwen 的可选集合） */
+  /** 已登记的候选科目（qwen 的可选集合） */
   candidates: AiCandidate[];
   current: { code: string; name: string };
 }
@@ -41,9 +41,9 @@ export function buildRoutingContext(
   const lines: string[] = ["【科目路由】", `当前科目：${current.code} ${current.name}`];
 
   if (candidates.length === 0) {
-    lines.push("用户还没有勾选任何允许 AI 辅助的科目：subject_guess 固定填 unsure，不要猜。");
+    lines.push("用户还没有登记任何启用的科目：subject_guess 固定填 unsure，不要猜。");
   } else {
-    lines.push("用户勾选允许 AI 辅助的科目（subject_guess 只能从这些代码里选）：");
+    lines.push("已登记并启用的科目（subject_guess 只能从这些代码里选）：");
     for (const c of candidates) lines.push(candidateLine(c));
     lines.push(
       "判定规则：",
@@ -128,7 +128,7 @@ export function resolveRoute(
       name: null,
       mismatch: false,
       reason: rawGuess.trim()
-        ? `模型给出「${rawGuess.slice(0, 30)}」，但不在已勾选科目里，按未归类处理`
+        ? `模型给出「${rawGuess.slice(0, 30)}」，但不在已登记科目里，按未归类处理`
         : "模型没有给出科目判断（按未归类处理）",
     };
   }

@@ -391,8 +391,8 @@ export function addSubject(db: DatabaseSync, input: AddSubjectInput): SubjectSum
   }
 
   db.prepare(
-    `INSERT INTO subject (course_code, course_name, textbook_file, textbook_ver, note, updated_at)
-     VALUES (?,?,?,?,?, datetime('now'))`,
+    `INSERT INTO subject (course_code, course_name, textbook_file, textbook_ver, note, ai_enabled, updated_at)
+     VALUES (?,?,?,?,?, 1, datetime('now'))`,
   ).run(code, name, textbookFile, meta?.version ?? null, note);
   subjectDbOf(db, code); // 新科目 = 新记忆库
   logSubjectEvent(db, "subject_added", code, { name, has_textbook: meta != null });
@@ -645,13 +645,13 @@ export interface AiCandidate {
 }
 
 /**
- * 允许 AI 辅助的科目（用户勾选 + 启用）。
+ * 自动分流候选：已登记并启用的科目。
  *
- * qwen 的科目分流只能在这个集合里选：用户没勾的课，模型不许往里归档。
+ * qwen 的科目分流只能在这个集合里选：未登记的课，模型不许往里归档。
  */
 export function aiCandidates(db: DatabaseSync): AiCandidate[] {
   return listSubjects(db)
-    .filter((s) => s.active && s.ai_enabled)
+    .filter((s) => s.active)
     .map((s) => ({
       code: s.code,
       name: s.name,

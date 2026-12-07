@@ -40,7 +40,6 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { err: Error | nu
   }
 }
 
-
 const root = document.getElementById("root");
 if (!root) throw new Error("缺少 #root 节点");
 

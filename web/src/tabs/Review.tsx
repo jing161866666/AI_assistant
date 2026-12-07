@@ -204,18 +204,13 @@ export default function Review({ course, onSaved }: { course: string; onSaved: (
   return (
     <div className="page">
       <section className="panel">
-        <h2>改错 / 解题</h2>
-        <div className="row">
-          <span className={`tag paste-${pasteTarget}`}>
-            当前粘贴到：{pasteTarget === "question" ? "题目" : "我的答案"}
-          </span>
-        </div>
+        <h2>解题与批改</h2>
 
         <label className="fld">
           <span>题目</span>
           <ImageInput
             kind="question"
-            label="题目图片"
+            label="上传图片"
             storageKey="review.question"
             active={pasteTarget === "question"}
             onActivate={() => setPasteTarget("question")}
@@ -228,17 +223,17 @@ export default function Review({ course, onSaved }: { course: string; onSaved: (
             onFocus={() => setPasteTarget("question")}
             onClick={() => setPasteTarget("question")}
             rows={4}
-            placeholder="题目原文，或上传图片后在此校对识别结果"
+            placeholder="输入题目"
           />
         </label>
 
         <label className="fld">
           <span>
-            我的答案 / 过程 <em>（留空则只解题，不分析错因）</em>
+            我的作答 <em>（选填）</em>
           </span>
           <ImageInput
             kind="answer"
-            label="手写作答图片"
+            label="上传图片"
             storageKey="review.answer"
             active={pasteTarget === "answer"}
             onActivate={() => setPasteTarget("answer")}
@@ -251,13 +246,13 @@ export default function Review({ course, onSaved }: { course: string; onSaved: (
             onFocus={() => setPasteTarget("answer")}
             onClick={() => setPasteTarget("answer")}
             rows={3}
-            placeholder="最终答案、半截推导、或者一句「这一步为什么」都可以；留空即只解题"
+            placeholder="输入答案或解题过程"
           />
         </label>
 
         {questionRestored && (question.trim() || myAnswer.trim()) && (
           <p className="imgnote">
-            已恢复上次没提交的输入（存在本机浏览器里）。
+            已恢复草稿
             <button
               type="button"
               className="link"
@@ -287,7 +282,7 @@ export default function Review({ course, onSaved }: { course: string; onSaved: (
               className={detail === "brief" ? "on" : ""}
               onClick={() => setDetail("brief")}
             >
-              精简（更快）
+              简洁回答
             </button>
           </span>
           <button type="button" className="primary" onClick={submit} disabled={busy}>
@@ -299,7 +294,6 @@ export default function Review({ course, onSaved }: { course: string; onSaved: (
                 ? "开始批改"
                 : "解题"}
           </button>
-          {busy && <span className="meta">后台生成中</span>}
         </div>
       </section>
 
@@ -317,7 +311,7 @@ export default function Review({ course, onSaved }: { course: string; onSaved: (
             {hintTag && <span className="tag">{hintTag}</span>}
             {!isGrade && tag && <span className="tag">{tag}</span>}
             {view.degraded && <span className="tag">本次未拿到结构化判定</span>}
-            {job?.label === "上次结果" && <span className="tag">已从本地库恢复上次结果</span>}
+            {job?.label === "上次结果" && <span className="tag">上次结果</span>}
           </div>
 
           <BeyondNotice
@@ -348,7 +342,7 @@ export default function Review({ course, onSaved }: { course: string; onSaved: (
             </>
           )}
 
-          <h3>{isGrade ? "正确答案" : "解答与扩充解析"}</h3>
+          <h3>{isGrade ? "正确答案" : "解答"}</h3>
           {view.text ? <MathText text={view.text} /> : <p className="meta">生成中…</p>}
 
           {grade && grade.hints.length > 0 && (

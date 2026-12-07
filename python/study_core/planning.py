@@ -998,3 +998,50 @@ def fill_plan_gaps(
                 break
         d = add_days(d, 1)
     return out
+
+
+def plan_todos(*, todos, occs, prefs, start, end, today, per_day_minutes, max_chunk, break_minutes=0, now_minutes=0):
+    """截止日优先的确定性 Todo 排期；所有建议仍经统一硬约束校验。"""
+    proposal = []
+    occupied = {}
+    used = {}
+    for todo in sorted(todos, key=lambda t: (t.due_date, t.id)):
+        remaining = todo.est_minutes
+        window = prefer_window_range(todo.prefer_window) or (0, 24 * 60)
+        day = max(start, today)
+        while day <= end and day < todo.due_date and remaining > 0:
+            budget = max(0, per_day_minutes - class_minutes_on(occs, day) - used.get(day, 0))
+            for slot in free_slots(occs, day, prefs, min_minutes=5):
+                if slot.penalty or budget < 5:
+                    continue
+                segments = [(max(to_min(slot.start), window[0]), min(to_min(slot.end), window[1]))]
+                for left, right in sorted(occupied.get(day, [])):
+                    segments = [(a, b) for lo, hi in segments
+                                for a, b in ((lo, min(hi, left)), (max(lo, right), hi)) if b > a]
+                for lo, hi in segments:
+                    cursor = max(lo, now_minutes) if day == today else lo
+                    while remaining >= 5 and budget >= 5 and hi - cursor >= 5:
+                        length = min(remaining, budget, max_chunk, hi - cursor)
+                        # 不留下无法成块的 1–4 分钟尾数。
+                        if 0 < remaining - length < 5 and length >= 10:
+                            length -= 5 - (remaining - length)
+                        if length < 5:
+                            break
+                        proposal.append(ProposedBlock(date=day, start=to_time(cursor), end=to_time(cursor + length),
+                            task=todo.title, course_code=todo.course_code, kind="practice", todo_id=todo.id))
+                        occupied.setdefault(day, []).append((cursor, cursor + length + break_minutes))
+                        remaining -= length
+                        budget -= length
+                        used[day] = used.get(day, 0) + length
+                        cursor += length + break_minutes
+            day = add_days(day, 1)
+    result = validate_proposal(proposal, opts=ProposalOptions(start=start, end=end,
+        per_day_minutes=per_day_minutes, min_chunk=5, max_chunk=max_chunk, tolerance=0),
+        occs=occs, todos=todos, prefs=prefs)
+    # 所有未排满任务都如实报告，包括截止日在当前区间之后的任务。
+    planned = {}
+    for block in result.accepted:
+        planned[block.todo_id] = planned.get(block.todo_id, 0) + block.minutes
+    result.todo_shortfall = [TodoShortfall(t.id, t.title, t.due_date, planned.get(t.id, 0), t.est_minutes)
+                            for t in todos if planned.get(t.id, 0) < t.est_minutes]
+    return result

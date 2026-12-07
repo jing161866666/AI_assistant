@@ -20,7 +20,11 @@ export default function Mistakes({ course }: { course?: string }) {
     setBusy(true);
     setErr(null);
     try {
-      if (!course) { setList([]); setStats(null); return; }
+      if (!course) {
+        setList([]);
+        setStats(null);
+        return;
+      }
       const r = await api.mistakes(course);
       setList(r.mistakes);
       setStats(r.stats);
@@ -53,7 +57,9 @@ export default function Mistakes({ course }: { course?: string }) {
     }
   };
 
-  const shown = list.filter((m) => filter === "all" || (filter === "resolved" ? m.resolved === 1 : m.resolved === 0));
+  const shown = list.filter(
+    (m) => filter === "all" || (filter === "resolved" ? m.resolved === 1 : m.resolved === 0),
+  );
 
   /** 补传截图：旧错题保存时没存原图，用户手里还有图就能补回来 */
   const attach = async (id: number, file: File): Promise<void> => {
@@ -79,7 +85,9 @@ export default function Mistakes({ course }: { course?: string }) {
     return (
       <article className={`mk${m.resolved ? " done" : ""}`} key={m.id}>
         <header>
-          <span className={`tag ${m.resolved === 1 ? 'ok' : 'pending'}`}>{m.resolved === 1 ? '已掌握' : '未掌握'}</span>
+          <span className={`tag ${m.resolved === 1 ? "ok" : "pending"}`}>
+            {m.resolved === 1 ? "已掌握" : "未掌握"}
+          </span>
           <span className="mkdate">{m.saved_at.slice(0, 16)}</span>
           <button type="button" className="link" onClick={() => setOpen(expanded ? null : m.id)}>
             {expanded ? "收起答案" : "查看答案"}
@@ -103,17 +111,25 @@ export default function Mistakes({ course }: { course?: string }) {
             />
           </a>
         ) : null}
-        {!m.artifact_id && <div className="mk-question"><MathText text={stem} /></div>}
+        {!m.artifact_id && (
+          <div className="mk-question">
+            <MathText text={stem} />
+          </div>
+        )}
         {!m.artifact_id && (m.source === "photo" || m.title === "图片题") && (
           <p className="mknoimg">
             这张错题是旧版本保存的，没有存原图；可以在下面「补传截图」补回来。
           </p>
         )}
-        {(m.error_detail || m.error_type) && <div className="mkcause">
-          <span>错因</span>
-          {m.error_type && <span className="mk-error-type">{ERROR_LABEL[m.error_type] ?? m.error_type}</span>}
-          {m.error_detail && <p>{m.error_detail}</p>}
-        </div>}
+        {(m.error_detail || m.error_type) && (
+          <div className="mkcause">
+            <span>错因</span>
+            {m.error_type && (
+              <span className="mk-error-type">{ERROR_LABEL[m.error_type] ?? m.error_type}</span>
+            )}
+            {m.error_detail && <p>{m.error_detail}</p>}
+          </div>
+        )}
 
         {expanded && (
           <div className="mkbody">
@@ -181,25 +197,46 @@ export default function Mistakes({ course }: { course?: string }) {
       <section className="panel">
         <div className="row between">
           <h2>错题本</h2>
-          <button type="button" onClick={() => void load()} disabled={busy}>{busy ? "刷新中…" : "刷新"}</button>
+          <button type="button" onClick={() => void load()} disabled={busy}>
+            {busy ? "刷新中…" : "刷新"}
+          </button>
         </div>
-        <div className="mistake-status-tabs" role="group" aria-label="按掌握状态筛选">
-          {([
-            ["all", "全部", stats?.total ?? 0],
-            ["unresolved", "未掌握", stats?.unresolved ?? 0],
-            ["resolved", "已掌握", (stats?.total ?? 0) - (stats?.unresolved ?? 0)],
-          ] as const).map(([value, label, count]) => <button type="button" key={value}
-            aria-pressed={filter === value} onClick={() => setFilter(value)}>
-              <span>{label}</span><b>{count}</b>
-            </button>)}
-        </div>
+        <fieldset className="mistake-status-tabs" aria-label="按掌握状态筛选">
+          {(
+            [
+              ["all", "全部", stats?.total ?? 0],
+              ["unresolved", "未掌握", stats?.unresolved ?? 0],
+              ["resolved", "已掌握", (stats?.total ?? 0) - (stats?.unresolved ?? 0)],
+            ] as const
+          ).map(([value, label, count]) => (
+            <button
+              type="button"
+              key={value}
+              aria-pressed={filter === value}
+              onClick={() => setFilter(value)}
+            >
+              <span>{label}</span>
+              <b>{count}</b>
+            </button>
+          ))}
+        </fieldset>
 
         {err && <div className="alert errbox">{err}</div>}
 
-        {!busy && !err && shown.length === 0 && <p className="hint">
-          {!course ? "请先选择科目" : list.length === 0 ? "本科目暂无错题" : filter === "resolved" ? "暂无已掌握的错题" : "暂无未掌握的错题"}
-        </p>}
-        <div className="mistakes" aria-busy={busy}>{shown.map(card)}</div>
+        {!busy && !err && shown.length === 0 && (
+          <p className="hint">
+            {!course
+              ? "请先选择科目"
+              : list.length === 0
+                ? "本科目暂无错题"
+                : filter === "resolved"
+                  ? "暂无已掌握的错题"
+                  : "暂无未掌握的错题"}
+          </p>
+        )}
+        <div className="mistakes" aria-busy={busy}>
+          {shown.map(card)}
+        </div>
       </section>
     </div>
   );

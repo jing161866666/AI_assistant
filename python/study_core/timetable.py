@@ -121,39 +121,32 @@ def apply_timetable(
     """把课程行写成每周重复的 schedule；重复行跳过，不覆盖用户手改的。"""
 
     from .repo_term import active_term
+    from .repo_schedule import insert_schedule
 
     term = term or active_term(store)
-    last_week = week_end or term.total_weeks
-    existing = store.q(
-        "SELECT title, weekday, start_time FROM schedule WHERE recurring = 1"
-    )
-    seen = {(r["title"], int(r["weekday"]), r["start_time"]) for r in existing if r["weekday"]}
-
+    last_week = term.total_weeks if week_end is None else int(week_end)
+    if not 1 <= week_start <= last_week <= term.total_weeks:
+        raise ValueError(f"周次必须满足 1 ≤ 起始周 ≤ 结束周 ≤ {term.total_weeks}")
+    existing = store.q("SELECT title, weekday, start_time FROM schedule WHERE recurring=1")
+    seen = {(r["title"], r["weekday"], r["start_time"]) for r in existing}
     written = 0
-    skipped: list[dict] = []
+    skipped = []
     for row in rows:
-        key = (row["title"], int(row["weekday"]), row["start"])
-        if key in seen:
-            skipped.append({**row, "reason": "已存在同标题同时间的重复日程"})
+        title = str(row.get("title") or "").strip()
+        start, end = str(row.get("start") or ""), str(row.get("end") or "")
+        key = (title, row.get("weekday"), start)
+        try:
+            if not TIME_RE.fullmatch(start) or not TIME_RE.fullmatch(end) or to_min(end) <= to_min(start):
+                raise ValueError("课程结束时间必须晚于开始时间（HH:MM）")
+            if key in seen:
+                raise ValueError("已存在同标题同时间的重复日程")
+            insert_schedule(store, title=title, type="course", category="academic", source="uploaded",
+                            weekday=row.get("weekday"), start_time=start, end_time=end,
+                            location=row.get("location"), recurring=True, week_start=week_start,
+                            week_end=last_week, flexibility=0, locked=False)
+        except ValueError as exc:
+            skipped.append({**row, "reason": str(exc)})
             continue
-        store.x(
-            """INSERT INTO schedule
-                 (title, type, category, source, weekday, date, start_time, end_time,
-                  location, recurring, week_start, week_end, week_parity, flexibility, locked)
-               VALUES (?,?,?,?,?,NULL,?,?,?,1,?,?,'all',0,0)""",
-            (
-                row["title"],
-                "course",
-                "academic",
-                "uploaded",
-                int(row["weekday"]),
-                row["start"],
-                row["end"],
-                row.get("location"),
-                max(1, week_start),
-                min(last_week, 60),
-            ),
-        )
         seen.add(key)
         written += 1
     store.event("timetable_imported", payload={"written": written, "skipped": len(skipped)})

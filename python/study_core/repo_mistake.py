@@ -135,10 +135,18 @@ def delete(store: Store, mistake_id: int) -> bool:
 def add_attempt(
     store: Store, mistake_id: int, *, correct: bool, my_answer: str | None = None, note: str | None = None
 ) -> int:
-    aid = store.x(
-        """INSERT INTO mistake_attempt (mistake_id, correct, my_answer, note)
-           VALUES (?,?,?,?)""",
-        (mistake_id, 1 if correct else 0, my_answer, note),
-    )
-    store.event("mistake_attempt", ref_type="mistake", ref_id=mistake_id, payload={"correct": correct})
+    if get_mistake(store, mistake_id) is None:
+        raise ValueError("错题不存在")
+    # 重做历史、掌握状态及事件必须同时成功或回滚。
+    with store.conn:
+        cur = store.conn.execute(
+            "INSERT INTO mistake_attempt (mistake_id, correct, my_answer, note) VALUES (?,?,?,?)",
+            (mistake_id, int(correct), my_answer, note),
+        )
+        aid = int(cur.lastrowid)
+        store.conn.execute("UPDATE mistake SET resolved=? WHERE id=?", (int(correct), mistake_id))
+        store.conn.execute(
+            "INSERT INTO event (type, ref_type, ref_id, payload) VALUES (?,?,?,?)",
+            ("mistake_attempt", "mistake", mistake_id, json.dumps({"correct": correct, "attempt_id": aid})),
+        )
     return aid
