@@ -25,18 +25,18 @@ const TABS: Array<{ key: Tab; label: string; icon: string }> = [
   },
   {
     key: "ask",
-    label: "问教材",
+    label: "教材问答",
     icon: "M6 4h11a2 2 0 0 1 2 2v13a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM8 8.5h7M8 12.5h7",
   },
   {
     key: "review",
-    label: "改错",
+    label: "答案批改",
     icon: "M4 20h3.7L19 8.7a2 2 0 0 0-2.8-2.8L5 17.2V20ZM14.7 7.3l2 2",
   },
   {
     key: "mistakes",
     label: "错题本",
-    icon: "M12 3.9 3.9 20h16.2L12 3.9ZM12 10v4.4M12 17.3v.1",
+    icon: "M7 3h11a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 3v18M11 8h6M11 12h6M11 16h4M3 7h3M3 12h3M3 17h3",
   },
   {
     key: "subjects",
@@ -47,6 +47,7 @@ const TABS: Array<{ key: Tab; label: string; icon: string }> = [
 
 /** 用户选过的科目记在本地，下次打开还是它 */
 const COURSE_KEY = "ai-study.course";
+const SETUP_SKIPPED_KEY = "ai-study.setup-skipped";
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("schedule");
@@ -61,6 +62,13 @@ export default function App() {
   /** 首次设置：没有课程日程时自动弹出课表导入 */
   const [setupNeeded, setSetupNeeded] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
+  const [setupSkipped, setSetupSkipped] = useState(() => {
+    try {
+      return sessionStorage.getItem(SETUP_SKIPPED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
 
   const { jobs, running } = useJobs();
   const busyTabs = new Set(jobs.filter((j) => j.status === "running").map((j) => j.id));
@@ -139,53 +147,58 @@ export default function App() {
   return (
     <div className="app">
       <aside className="side">
-        <div className="brand">
+        <div className="brand" title="AI 学习伙伴">
           <span className="logo" aria-hidden="true">
-            学
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 5.5C9 3.8 5.5 4 3 5v14c3-1 6-1 9 .5 3-1.5 6-1.5 9-.5V5c-2.5-1-6-1.2-9 .5ZM12 5.5v14M6 8h3M15 8h3" />
+            </svg>
           </span>
           <div>
             <h1>AI 学习伙伴</h1>
             <p className="sub">
               {data
-                ? `${data.term.name} · 第 ${data.context.currentWeek > 0 ? data.context.currentWeek : "—"} 周 · 今天 ${data.today}`
+                ? `${data.term.name} 第 ${data.context.currentWeek > 0 ? data.context.currentWeek : "—"} 周，今天 ${data.today}`
                 : "加载中…"}
             </p>
           </div>
         </div>
 
-        <nav className="tabs">
+        <nav className="tabs" aria-label="主要功能">
           {TABS.map((t) => (
             <button
               type="button"
               key={t.key}
               className={tab === t.key ? "on" : ""}
+              aria-label={t.label}
+              aria-current={tab === t.key ? "page" : undefined}
               onClick={() => setTab(t.key)}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d={t.icon} />
               </svg>
-              <span>{t.label}</span>
+              <span className="nav-tooltip" aria-hidden="true">{t.label}</span>
               {busyTabs.has(t.key) && <span className="dot" title="后台还在跑，结果会保留" />}
             </button>
           ))}
           {/* 日程/问教材/改错由模型在勾选科目里判；错题本显式选择归档科目 */}
         </nav>
 
+      </aside>
+
+      <main className="main">
         {aiCourses.length > 0 && tab === "mistakes" && (
           <label className="side-course">
             <span>错题本科目</span>
             <select value={course} onChange={(e) => pickCourse(e.target.value)}>
               {aiCourses.map((c) => (
                 <option key={c.code} value={c.code}>
-                  {c.name}（{c.code}）{c.textbookReady ? "" : " · 待建库"}
+                  {c.name}（{c.code}）
                 </option>
               ))}
             </select>
           </label>
         )}
-      </aside>
 
-      <main className="main">
         {running > 0 && (
           <div className="jobbar">
             <span className="spin">⟳</span>
@@ -243,15 +256,17 @@ export default function App() {
         )}
       </main>
 
-      {(setupNeeded || showSetup) && (
+      {((setupNeeded && !setupSkipped) || showSetup) && (
         <Setup
-          onClose={
-            setupNeeded
-              ? undefined
-              : () => {
-                  setShowSetup(false);
-                }
-          }
+          onClose={() => {
+            setSetupSkipped(true);
+            setShowSetup(false);
+            try {
+              sessionStorage.setItem(SETUP_SKIPPED_KEY, "1");
+            } catch {
+              // Storage may be unavailable; closing still works for this page.
+            }
+          }}
           onDone={() => {
             setSetupNeeded(false);
             setShowSetup(false);

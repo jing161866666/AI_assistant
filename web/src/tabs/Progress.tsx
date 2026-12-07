@@ -305,7 +305,7 @@ export default function Progress({ course, onChanged }: { course: string; onChan
         {err && <div className="alert errbox">{err}</div>}
       </section>
 
-      <section className="panel">
+      <section className="panel" hidden>
         <h2>时段偏好（这个点我不想学）</h2>
 
         <div className="row wrap">

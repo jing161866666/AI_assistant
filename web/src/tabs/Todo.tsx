@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api.ts";
 import ImageInput from "../components/ImageInput.tsx";
 import type { CourseInfo, Todo, TodoDraft, TodoStats } from "../types.ts";
@@ -38,6 +38,18 @@ function preferLabel(w: string): string {
 }
 
 export default function TodoTab() {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [adding, setAdding] = useState(false);
+  const [entryMode, setEntryMode] = useState<'manual' | 'extract'>('manual');
+  const openAdd = (): void => {
+    setErr(null); setNotice(null); setAdding(true);
+    dialogRef.current?.showModal();
+  };
+  const closeAdd = (): void => { dialogRef.current?.close(); setAdding(false); };
+  const manualDraft = (): void => {
+    setDrafts([{ title: '', detail: '', course: null, course_code: courseFilter || null, due_date: null,
+      due: today, est: '30', prefer: 'any', pStart: '19:00', pEnd: '21:00', fromImage: false }]);
+  };
   const [todos, setTodos] = useState<Todo[]>([]);
   const [stats, setStats] = useState<TodoStats>({ total: 0, unfinished: 0, done: 0, overdue: 0 });
   const [today, setToday] = useState("");
@@ -126,6 +138,7 @@ export default function TodoTab() {
   const saveDraft = async (i: number): Promise<void> => {
     const d = drafts[i];
     if (!d) return;
+    if (!d.title.trim()) { setErr("请输入任务名称"); return; }
     if (!d.due) {
       setErr("这条任务缺截止时间：先填一个日期再保存");
       return;
@@ -154,7 +167,8 @@ export default function TodoTab() {
         artifactId: d.fromImage ? artifactId : null,
       });
       setDrafts((list) => list.filter((_, idx) => idx !== i));
-      setNotice("已加入任务清单。下次让模型排期时会优先排它。");
+      setNotice("已添加");
+      if (drafts.length === 1) closeAdd();
       await load();
     } catch (e) {
       setErr((e as Error).message);
@@ -185,21 +199,23 @@ export default function TodoTab() {
   };
 
   return (
-    <div className="page">
+    <div className="page reminders-page">
       <section className="panel">
         <div className="row between">
           <h2>任务清单</h2>
-          <span className="meta">
-            未完成 {stats.unfinished} · 已完成 {stats.done}
-            {stats.overdue > 0 ? ` · ⚠过期 ${stats.overdue}` : ""}
-          </span>
+          <button type="button" className="primary reminder-add" onClick={() => { setEntryMode("manual"); manualDraft(); openAdd(); }}>＋ 添加任务</button>
         </div>
 
+        <div className="reminder-summary">
+          <span>未完成 <b>{stats.unfinished}</b></span>
+          <span>已完成 <b>{stats.done}</b></span>
+          {stats.overdue > 0 && <span className="overdue">已逾期 <b>{stats.overdue}</b></span>}
+        </div>
         <div className="chips">
           <label className="inline">
             <span>科目</span>
             <select value={courseFilter} onChange={(e) => setCourseFilter(e.target.value)}>
-              <option value="">全部（含未归类）</option>
+              <option value="">全部科目</option>
               {courses.map((c) => (
                 <option key={c.code} value={c.code}>
                   {c.name}（{c.code}）
@@ -212,76 +228,58 @@ export default function TodoTab() {
             className={`chip${includeDone ? " on" : ""}`}
             onClick={() => setIncludeDone((v) => !v)}
           >
-            {includeDone ? "✓ 显示已完成" : "只看未完成"}
+            {includeDone ? "隐藏已完成" : "显示已完成"}
           </button>
         </div>
 
-        {err && <div className="alert errbox">{err}</div>}
-        {notice && <div className="alert okbox">{notice}</div>}
+        {!adding && err && <div className="alert errbox">{err}</div>}
+        {!adding && notice && <span className="reminder-notice" role="status">{notice}</span>}
 
-        {todos.length > 0 && (
-          <ul className="list">
-            {todos.map((t) => {
-              const overdue = t.done === 0 && today && t.due_date < today;
-              return (
-                <li key={t.id}>
-                  <label className="inline" style={{ alignItems: "center" }}>
-                    <input type="checkbox" checked={t.done === 1} onChange={() => void toggle(t)} />
-                    <span
-                      className="name"
-                      style={{ textDecoration: t.done ? "line-through" : "none" }}
-                    >
-                      {t.title}
-                    </span>
-                  </label>
-                  <span className="meta">
-                    {t.course_code ? `[${t.course_code}] ` : ""}
-                    截止 {t.due_date}
-                    {overdue ? "（⚠已过期）" : ""} · 预计 {t.est_minutes} 分钟 · 期望{" "}
-                    {preferLabel(t.prefer_window)}
-                    {t.detail ? ` · ${t.detail}` : ""}
-                  </span>
-                  <label className="inline" title="期望完成时段：排期必须放进这个时段">
-                    <span>时段</span>
-                    <select
-                      value={
-                        PREFER_OPTIONS.some((o) => o.key === t.prefer_window)
-                          ? t.prefer_window
-                          : "custom"
-                      }
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        if (v === "custom") return;
-                        void api
-                          .updateTodo(t.id, { preferWindow: v })
-                          .then(() => load())
-                          .catch((err) => setErr((err as Error).message));
-                      }}
-                    >
-                      {PREFER_OPTIONS.filter((o) => o.key !== "custom").map((o) => (
-                        <option key={o.key} value={o.key}>
-                          {o.label}
-                        </option>
-                      ))}
-                      {!PREFER_OPTIONS.some((o) => o.key === t.prefer_window) && (
-                        <option value="custom">{preferLabel(t.prefer_window)}</option>
-                      )}
-                    </select>
-                  </label>
-                  <button type="button" className="danger" onClick={() => void remove(t)}>
-                    删除
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+        {todos.length === 0 && <div className="reminder-empty">暂无任务</div>}
+        <ul className="reminder-list">
+          {todos.map((t) => {
+            const overdue = !t.done && Boolean(today) && t.due_date < today;
+            const courseName = courses.find(c => c.code === t.course_code)?.name ?? t.course_code;
+            return <li key={t.id} className={`reminder-item${t.done ? ' completed' : ''}`}>
+              <input aria-label={`完成任务：${t.title}`} type="checkbox" checked={t.done === 1} onChange={() => void toggle(t)} />
+              <div className="reminder-content">
+                <div className="reminder-title">{t.title}</div>
+                <div className="reminder-meta">
+                  <span className={overdue ? 'overdue' : ''}>{t.due_date.replaceAll('-', '/')}{overdue ? ' 已逾期' : ''}</span>
+                  <span>{t.est_minutes} 分钟</span>
+                  {courseName && <span>{courseName}</span>}
+                </div>
+                <details className="reminder-details">
+                  <summary>详情</summary>
+                  {t.detail && <p>{t.detail}</p>}
+                  <div className="reminder-actions">
+                    <label>期望时段
+                      <select value={PREFER_OPTIONS.some(o => o.key === t.prefer_window) ? t.prefer_window : 'custom'}
+                        onChange={e => { if (e.target.value !== 'custom') void api.updateTodo(t.id, {preferWindow: e.target.value}).then(load).catch(e => setErr((e as Error).message)); }}>
+                        {PREFER_OPTIONS.filter(o => o.key !== 'custom').map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
+                        {!PREFER_OPTIONS.some(o => o.key === t.prefer_window) && <option value="custom">{preferLabel(t.prefer_window)}</option>}
+                      </select>
+                    </label>
+                    <button type="button" className="reminder-delete" onClick={() => void remove(t)}>删除任务</button>
+                  </div>
+                </details>
+              </div>
+            </li>;
+          })}
+        </ul>
       </section>
 
-      <section className="panel">
-        <h2>从截图 / 文字添加任务</h2>
-
+      <dialog ref={dialogRef} className="reminder-dialog" aria-labelledby="add-task-title" onClose={() => setAdding(false)} onCancel={e => { if (busy) e.preventDefault(); }}>
+        <div className="reminder-dialog-head"><h2 id="add-task-title">添加任务</h2><button type="button" aria-label="关闭添加任务" disabled={busy} onClick={closeAdd}>×</button></div>
+        <div className="reminder-entry-tabs">
+          <button type="button" aria-pressed={entryMode === 'manual'} disabled={busy} onClick={() => {setEntryMode('manual'); if (!drafts.length) manualDraft();}}>手动填写</button>
+          <button type="button" aria-pressed={entryMode === 'extract'} disabled={busy} onClick={() => setEntryMode('extract')}>截图或文字识别</button>
+        </div>
+        {adding && err && <div className="alert errbox" role="alert">{err}</div>}
+        {adding && notice && <p role="status">{notice}</p>}
+        {entryMode === 'extract' && <>
         <ImageInput
+          active={adding && entryMode === 'extract'}
           kind="question"
           label="任务截图"
           onText={(t) => setText(t)}
@@ -319,11 +317,12 @@ export default function TodoTab() {
           )}
         </div>
 
+        </>}
         {drafts.length > 0 && (
           <div style={{ marginTop: 12 }}>
-            <h3>识别结果</h3>
+            {entryMode === "extract" && <h3>待添加任务</h3>}
             {drafts.map((d, i) => (
-              <div key={`${d.title}-${i}`} className="panel" style={{ margin: "8px 0" }}>
+              <div key={i} className="panel" style={{ margin: "8px 0" }}>
                 <div className="formrow">
                   <label className="inline grow">
                     <span>任务名</span>
@@ -333,7 +332,7 @@ export default function TodoTab() {
                     />
                   </label>
                   <label className="inline">
-                    <span>截止时间（必填）</span>
+                    <span>截止日期</span>
                     <input
                       type="date"
                       value={d.due}
@@ -341,7 +340,7 @@ export default function TodoTab() {
                     />
                   </label>
                   <label className="inline">
-                    <span>预计耗时（分钟，必填）</span>
+                    <span>预计耗时（分钟）</span>
                     <input
                       type="number"
                       min={5}
@@ -409,11 +408,11 @@ export default function TodoTab() {
                 <div className="row">
                   {!d.due && (
                     <span className="meta" style={{ color: "#b45309" }}>
-                      ⚠ 截图里没写截止时间，请补填
+                      请选择截止日期
                     </span>
                   )}
-                  <button type="button" className="primary" onClick={() => void saveDraft(i)}>
-                    保存这条
+                  <button type="button" className="primary" disabled={busy} onClick={() => void saveDraft(i)}>
+                    添加任务
                   </button>
                   <button
                     type="button"
@@ -426,7 +425,7 @@ export default function TodoTab() {
             ))}
           </div>
         )}
-      </section>
+      </dialog>
     </div>
   );
 }

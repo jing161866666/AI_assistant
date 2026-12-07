@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { api } from "../api.ts";
 import AiSubjectsPanel from "../components/AiSubjectsPanel.tsx";
-import HabitInputPanel from "../components/HabitInputPanel.tsx";
 import type { SubjectSummary } from "../types.ts";
 import Progress from "./Progress.tsx";
 
@@ -263,10 +262,7 @@ export default function Subjects({
 
       {currentCourse && <Progress course={currentCourse} onChanged={onChanged} />}
 
-      <HabitInputPanel
-        subjects={subjects.map((s) => ({ code: s.code, name: s.name }))}
-        onChanged={onChanged}
-      />
+      {/* 学习习惯面板暂时隐藏，保留组件以便后续优化。 */}
     </div>
   );
 }

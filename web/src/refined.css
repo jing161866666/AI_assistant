@@ -1,0 +1,242 @@
+/* Calendar and Reminders: shared visual layer, independent of API behavior. */
+:root {
+  --bg: #f5f5f7; --panel: #fff; --panel-soft: #f5f5f7;
+  --line: #e5e5ea; --line-strong: #c7c7cc;
+  --ink: #1c1c1e; --ink-soft: #3a3a3c; --muted: #636366;
+  --muted-soft: #6c6c70; --faint: #747478;
+  --accent: #0071e3; --accent-hover: #0062c4;
+  --accent-soft: #e8f2ff; --accent-ink: #0062c4;
+  --academic: #4397d1; --academic-bg: #eaf4fc; --academic-ink: #245b82;
+  --life: #e4839c; --life-bg: #fceef2; --life-ink: #8b4259;
+  --work: #d3a72e; --work-bg: #fff8df; --work-ink: #78601c;
+  --rest: #a47ac6; --rest-bg: #f5edfb; --rest-ink: #72508c;
+  --plan: #73a46a; --plan-bg: #edf5e8; --plan-ink: #476b3f;
+  --r-sm: 8px; --r-md: 10px; --r-lg: 12px; --r-xl: 16px;
+  --shadow-sm: none; --shadow-md: 0 12px 40px #00000012;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+body { font-size: 14px; background: var(--bg); }
+.app { max-width: 1800px; min-height: 100vh; padding: 0; grid-template-columns: 224px minmax(0, 1fr); gap: 0; }
+.side { top: 0; height: 100vh; border: 0; border-right: 1px solid var(--line); border-radius: 0; background: #f5f5f7; padding: 34px 16px; gap: 30px; box-shadow: none; }
+.brand { align-items: flex-start; padding: 0 8px; gap: 10px; }
+.logo { background: #fff; color: var(--accent); border: 1px solid var(--line); border-radius: 10px; width: 34px; height: 34px; }
+h1 { font-size: 17px; letter-spacing: -.4px; }
+.sub { margin-top: 8px; font-size: 12px; line-height: 1.8; color: var(--muted); }
+.side .tabs { gap: 5px; }
+.side .tabs button { min-height: 44px; padding: 11px 12px; font-size: 14px; color: var(--ink-soft); border-radius: 8px; }
+.side .tabs button svg { width: 19px; height: 19px; color: var(--muted); }
+.side .tabs button.on { color: var(--accent-ink); background: #e4edf9; font-weight: 600; }
+.side .tabs button:hover:not(.on) { background: #eaeaec; }
+.main { padding: 32px 32px 48px; background: #fff; min-height: 100vh; }
+.view-heading { display: flex; justify-content: space-between; align-items: flex-end; margin: 0 0 24px; }
+.view-heading h2 { margin: 0; font-size: 30px; line-height: 1.3; letter-spacing: -1px; font-weight: 700; }
+.eyebrow { margin: 0 0 5px; color: var(--muted); font-size: 13px; }
+.view-subtitle { color: var(--muted); font-size: 13px; padding-bottom: 5px; }
+.bar { gap: 18px; margin-bottom: 20px; }
+.nav { gap: 6px; }
+.nav button { border: 0; background: var(--panel-soft); border-radius: 18px; min-height: 34px; padding: 6px 14px; color: var(--accent); }
+.weekbox { margin-left: auto; font-size: 13px; }
+.planbar { padding: 14px 0; background: transparent; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); border-radius: 0; gap: 10px 14px; }
+.planbar label { font-size: 12px; }
+.planbar input[type=range] { width: 88px; }
+.planbar button, .row button, footer button { min-height: 34px; font-size: 13px; border-radius: 8px; }
+.planbar button:not(.primary) { border-color: transparent; background: var(--panel-soft); }
+button.primary { font-weight: 500; }
+button.link { min-height: 32px; padding: 4px 8px; }
+input, select, textarea { accent-color: var(--accent); }
+textarea { background: #fafafa; border-color: var(--line); border-radius: 10px; line-height: 1.7; }
+input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.schedule .grid { gap: 0; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; grid-template-columns: repeat(7, minmax(135px, 1fr)); background: #fff; }
+.schedule .col { min-height: 440px; padding: 0 9px 12px; border: 0; border-right: 1px solid var(--line); border-radius: 0; box-shadow: none; background: #fff; gap: 10px; }
+.schedule .col:last-child { border-right: 0; }
+.schedule .col.weekend { background: #fafafa; }
+.schedule .col.today { background: #fff; box-shadow: none; }
+.colhead { flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 15px 0 12px; margin: 0 -9px; border-bottom: 1px solid var(--line); }
+.colhead .wk { font-size: 12px; font-weight: 500; color: var(--muted); }
+.colhead .dt { display: grid; place-items: center; min-width: 48px; height: 38px; padding: 0 7px; font-size: 21px; color: var(--ink); font-weight: 500; border-radius: 20px; }
+.today .colhead .dt { color: #fff; background: #1c1c1e; }
+.badge-today { align-self: center; color: #c73c35; background: transparent; padding: 0; }
+.tl { gap: 8px; }
+.blk { border-left-width: 3px; border-radius: 5px; padding: 9px 8px; gap: 4px; }
+.blk .title { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.blk .time, .blk .intent { font-size: 12px; }
+.gap { border: none; padding: 8px 3px; color: var(--muted); font-size: 12px; }
+.gap .gl { width: 100%; }
+.foot { border-top: 1px solid var(--line); padding-top: 12px; font-size: 12px; gap: 8px; }
+.foot .addbtn { font-size: 13px; min-height: 28px; font-weight: 500; }
+.legend { gap: 14px; padding-top: 8px; font-size: 12px; }
+.legend .dot { width: 8px; height: 8px; border-radius: 50%; }
+.panel { box-shadow: none; border-color: var(--line); border-radius: 12px; padding: 24px; }
+.page { max-width: 1100px; margin: 0 auto; }
+.page h2 { font-size: 21px; letter-spacing: -.5px; }
+.reminders-page { max-width: 1000px; }
+.reminders-page > .panel:first-child { border: 0; padding: 0 0 24px; border-bottom: 1px solid var(--line); border-radius: 0; }
+.reminders-page > .panel:first-child h2 { font-size: 30px; color: var(--accent); margin: 0; font-weight: 700; }
+.reminder-total { font-size: 34px; line-height: 1.2; color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; }
+.reminder-summary { display: flex; gap: 22px; padding: 18px 0 22px; color: var(--muted); font-size: 13px; }
+.reminder-summary b { font-weight: 600; color: var(--ink); margin-left: 4px; }
+.reminder-summary .overdue, .reminder-summary .overdue b { color: #ba3530; }
+.reminders-page .chips { padding: 12px 0; border-top: 1px solid var(--line); gap: 16px; }
+.chip { border-radius: 7px; background: var(--panel-soft); }
+.reminders-page .list { padding: 0; margin-top: 12px; }
+.reminders-page .list li { padding: 16px 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: #fff; gap: 10px; }
+.reminders-page input[type=checkbox] { appearance: none; width: 22px; height: 22px; border: 1.5px solid #aeaeb2; border-radius: 50%; flex-shrink: 0; display: inline-grid; place-items: center; cursor: pointer; margin: 0 9px 0 0; }
+.reminders-page input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); }
+.reminders-page input[type=checkbox]:checked::after { content: "✓"; color: white; font-size: 14px; }
+.reminders-page .list .name { font-size: 15px; font-weight: 500; }
+.reminders-page .list .meta { color: var(--muted); font-size: 13px; line-height: 1.7; }
+.reminders-page > .panel + .panel { margin-top: 24px; background: #fafafa; padding: 24px; }
+.reminders-page > .panel + .panel h2 { font-size: 18px; margin-top: 0; }
+.reminders-page textarea { background: #fff; min-height: 110px; }
+.drop { border: 1px dashed var(--line-strong); background: #fff; box-shadow: none; border-radius: 8px; }
+.drop:focus-visible { outline: 2px solid var(--accent); }
+.setupbox, .modal { border: 1px solid var(--line); box-shadow: 0 20px 80px #00000020; border-radius: 18px; }
+.setupoverlay, .modalback { background: #00000030; backdrop-filter: blur(3px); }
+@media (max-width: 1100px) {
+  .app { grid-template-columns: 190px minmax(0, 1fr); }
+  .main { padding: 24px 20px 40px; }
+  .side { padding: 28px 10px; }
+  .brand { padding: 0 4px; }
+  .weekbox { width: 100%; margin: 6px 0 0; }
+}
+@media (max-width: 760px) {
+  .app { display: block; }
+  .side { position: static; height: auto; padding: 16px; gap: 16px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .brand { align-items: center; }
+  .brand .sub { margin-top: 4px; }
+  .side .tabs { flex-direction: row; flex-wrap: wrap; gap: 4px; }
+  .side .tabs button { width: auto; min-height: 40px; padding: 8px 10px; font-size: 13px; }
+  .main { padding: 22px 16px 36px; min-height: 70vh; }
+  .view-heading h2, .reminders-page > .panel:first-child h2 { font-size: 26px; }
+  .schedule .grid { grid-template-columns: repeat(7, minmax(155px, 1fr)); }
+  .panel, .reminders-page > .panel + .panel { padding: 18px; }
+  .reminder-summary { gap: 16px; flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+
+/* Keep all seven days aligned even when today has a status label. */
+.schedule .col { position: relative; }
+.schedule .badge-today { position: absolute; top: 88px; left: 0; right: 0; text-align: center; }
+.schedule .tl { margin-top: 20px; }
+.schedule .gap:not(.warn) .gl { display: none; }
+
+/* Free time is available on demand instead of repeated between events. */
+.free-details { width: 100%; font-size: 12px; color: var(--muted); }
+.free-details summary { cursor: pointer; padding: 5px 0; min-height: 30px; line-height: 1.6; }
+.free-details summary:hover { color: var(--accent); }
+.free-details summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.free-details ul { list-style: none; margin: 5px 0 10px; padding: 0; }
+.free-details li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 6px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.free-details li small { font-size: 12px; color: var(--muted); }
+.planbar .save-status { margin-left: auto; font-size: 12px; color: var(--muted); line-height: 1.5; min-width: 60px; text-align: right; }
+
+/* Date range is primary; academic week appears once as context. */
+.calendar-period { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; text-align: right; font-variant-numeric: tabular-nums; }
+.calendar-period strong { font-size: 20px; font-weight: 600; line-height: 1.4; color: var(--ink); }
+.calendar-period > span { font-size: 12px; line-height: 1.5; color: var(--muted); }
+.schedule .view-heading { gap: 16px; flex-wrap: wrap; }
+@media (max-width: 760px) {
+  .calendar-period strong { font-size: 17px; }
+  .calendar-period { max-width: 100%; }
+}
+
+/* Compact navigation rail with hover and keyboard labels. */
+.app { grid-template-columns: 80px minmax(0, 1fr); }
+.side { padding: 26px 12px; gap: 32px; align-items: center; z-index: 20; background: #f1f2f5; }
+.brand { padding: 0; gap: 0; }
+.brand > div { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.logo { width: 40px; height: 40px; border-radius: 12px; background: #fff; color: #505660; }
+.logo svg { width: 24px; height: 24px; }
+.side .tabs { gap: 14px; width: 100%; align-items: center; }
+.side .tabs button { position: relative; width: 48px; height: 48px; min-height: 48px; padding: 0; justify-content: center; border-radius: 12px; }
+.side .tabs button svg { width: 23px; height: 23px; stroke-width: 1.65; color: #717680; opacity: 1; }
+.side .tabs button.on { background: #e0e9f7; }
+.side .tabs button.on svg { color: #246bd1; }
+.nav-tooltip { position: absolute; left: calc(100% + 12px); top: 50%; transform: translateY(-50%); padding: 7px 11px; background: #303238; color: #fff; border-radius: 7px; font-size: 13px; font-weight: 400; line-height: 1.4; white-space: nowrap; box-shadow: 0 3px 12px #00000014; visibility: hidden; opacity: 0; pointer-events: none; z-index: 30; }
+.side .tabs button:hover .nav-tooltip, .side .tabs button:focus-visible .nav-tooltip { visibility: visible; opacity: 1; }
+.side .tabs button .dot { position: absolute; right: 5px; top: 6px; }
+.main > .side-course { flex-direction: row; align-items: center; gap: 12px; padding: 0; margin: 0 0 20px; font-size: 13px; }
+.main > .side-course select { width: auto; max-width: 100%; font-size: 13px; }
+@media (max-width: 760px) {
+  .app { display: block; }
+  .side { position: sticky; top: 0; height: auto; flex-direction: row; justify-content: center; padding: 10px 8px; gap: 8px; }
+  .side .brand { display: none; }
+  .side .tabs { flex-direction: row; flex-wrap: nowrap; justify-content: space-around; gap: 0; }
+  .side .tabs button { width: 44px; height: 44px; min-height: 44px; }
+  .nav-tooltip { top: calc(100% + 8px); left: 50%; transform: translateX(-50%); }
+  .side .tabs button:first-child .nav-tooltip { left: 0; transform: none; }
+  .side .tabs button:last-child .nav-tooltip { left: auto; right: 0; transform: none; }
+}
+
+/* Reminders: separate the task, date and optional editing controls. */
+.reminders-page { max-width: 1080px; margin-inline: auto; width: 100%; }
+.reminders-page > .panel:first-child { border-bottom: 0; }
+.reminder-add { font-size: 14px; min-height: 40px; }
+.reminder-list { list-style: none; margin: 12px 0 0; padding: 0; }
+.reminder-item { display: flex; align-items: flex-start; gap: 14px; padding: 0; margin: 0; list-style: none; }
+.reminders-page .reminder-item > input[type=checkbox] { width: 24px; height: 24px; margin: 22px 0 0; background: white; }
+.reminders-page .reminder-item > input[type=checkbox]:checked { background: var(--accent); }
+.reminder-content { flex: 1; min-width: 0; padding: 20px 0 16px; border-bottom: 1px solid var(--line); position: relative; }
+.reminder-title { color: var(--ink); font-size: 17px; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; padding-right: 52px; }
+.reminder-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 5px; color: var(--muted); font-size: 13px; line-height: 1.6; padding-right: 52px; }
+.reminder-meta .overdue { color: #d33c42; }
+.reminder-item.completed .reminder-title { color: var(--muted); text-decoration: line-through; }
+.reminder-details > summary { position: absolute; top: 21px; right: 0; cursor: pointer; color: var(--accent); font-size: 13px; list-style: none; padding: 4px; }
+.reminder-details > summary::-webkit-details-marker { display: none; }
+.reminder-details[open] { margin-top: 14px; padding: 14px 16px; background: #f5f5f7; border-radius: 10px; }
+.reminder-details p { font-size: 13px; line-height: 1.7; color: var(--muted); margin: 0 0 12px; overflow-wrap: anywhere; }
+.reminder-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.reminder-actions label { display: flex; align-items: center; gap: 12px; font-size: 13px; }
+.reminder-actions select { font-size: 13px; min-height: 36px; }
+.reminder-delete { border: 0; background: transparent; color: #d33c42; font-size: 13px; cursor: pointer; padding: 8px; }
+.reminder-empty { padding: 70px 20px; text-align: center; color: var(--muted); }
+.reminder-notice { color: var(--muted); font-size: 12px; display: block; text-align: right; }
+.reminder-dialog { width: min(620px, calc(100vw - 32px)); max-height: 85dvh; margin: auto; padding: 24px; box-sizing: border-box; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 24px 90px #0003; overflow-y: auto; }
+.reminder-dialog::backdrop { background: #17171b55; backdrop-filter: blur(3px); }
+.reminder-dialog-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+.reminder-dialog-head h2 { margin: 0; font-size: 22px; }
+.reminder-dialog-head button { width: 32px; height: 32px; border-radius: 50%; background: #f2f2f7; border: 0; color: #636366; font-size: 23px; cursor: pointer; }
+.reminder-entry-tabs { display: flex; background: #f2f2f7; padding: 3px; border-radius: 9px; margin-bottom: 20px; }
+.reminder-entry-tabs button { flex: 1; border: 0; background: transparent; font-size: 14px; padding: 9px; border-radius: 7px; cursor: pointer; }
+.reminder-entry-tabs button[aria-pressed=true] { background: #fff; box-shadow: 0 1px 4px #0001; color: var(--accent); }
+.reminder-dialog .panel { padding: 0; border: 0; box-shadow: none; background: transparent; }
+.reminder-dialog .formrow { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+.reminder-dialog .formrow label { display: flex; flex-direction: column; align-items: stretch; gap: 6px; font-size: 13px; min-width: 0; }
+.reminder-dialog .formrow label:first-child { grid-column: 1 / -1; }
+.reminder-dialog input, .reminder-dialog select, .reminder-dialog textarea { width: 100%; box-sizing: border-box; font-size: 14px; }
+.reminder-dialog .row { margin-top: 18px; }
+.reminder-dialog .drop .ico { flex-shrink: 0; }
+.reminders-page :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+@media (max-width: 600px) {
+ .reminder-dialog { padding: 20px; }
+ .reminder-dialog .formrow { grid-template-columns: 1fr; }
+ .reminder-dialog .formrow label:first-child { grid-column: auto; }
+ .reminder-title { font-size: 16px; }
+ .reminder-actions label { flex-wrap: wrap; }
+ .reminder-add { padding: 8px 12px; }
+}
+.schedule-menu { position: relative; }
+.schedule-menu > summary { list-style: none; cursor: pointer; padding: 11px 16px; background: #f5f5f7; border-radius: 10px; font-size: 14px; display: flex; gap: 16px; align-items: center; }
+.schedule-menu > summary::-webkit-details-marker { display: none; }
+.schedule-menu > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.schedule-menu-list { position: absolute; top: calc(100% + 8px); left: 0; z-index: 30; width: 240px; padding: 6px; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 32px #0002; }
+.planbar .schedule-menu-list > button { display: block; width: 100%; text-align: left; border: 0; border-radius: 7px; background: transparent; padding: 11px 12px; font-size: 14px; }
+.planbar .schedule-menu-list > button:hover { background: #f2f2f7; }
+.planbar .schedule-menu-list > .schedule-menu-danger { color: #d33c42; }
+.planbar .schedule-daily-limit { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; padding: 14px 12px 10px; margin-top: 5px; border-top: 1px solid var(--line); font-size: 13px; }
+.planbar .schedule-daily-limit input { width: 100%; }
+[hidden] { display: none !important; }
+.mistake-status-tabs { display: flex; gap: 6px; margin: 20px 0 24px; padding: 4px; width: fit-content; max-width: 100%; background: #f2f2f7; border-radius: 11px; }
+.mistake-status-tabs button { display: flex; gap: 12px; align-items: center; justify-content: center; min-width: 108px; padding: 10px 14px; border: 0; background: transparent; border-radius: 8px; color: var(--muted); cursor: pointer; font-size: 14px; }
+.mistake-status-tabs button[aria-pressed=true] { color: var(--accent); background: white; box-shadow: 0 1px 5px #0001; font-weight: 600; }
+.mistake-status-tabs b { font-variant-numeric: tabular-nums; font-weight: 600; }
+.mk-question { color: var(--ink); font-size: 17px; line-height: 1.7; margin: 20px 0; overflow-wrap: anywhere; }
+.mk-question p { margin: 8px 0; }
+.mk .mkcause { font-size: 13px; line-height: 1.7; color: var(--muted); margin: 16px 0; }
+.mkcause > span:first-child { margin-right: 10px; }
+.mk-error-type { color: #8b6428; background: #f8f1e4; border-radius: 5px; padding: 3px 7px; }
+.mkcause p { margin: 8px 0 0; }
+.mk .tag.pending { background: #f2f2f7; color: #636366; }
+@media (max-width: 600px) { .mistake-status-tabs { width: 100%; box-sizing: border-box; } .mistake-status-tabs button { min-width: 0; flex: 1; gap: 8px; padding-inline: 8px; } }

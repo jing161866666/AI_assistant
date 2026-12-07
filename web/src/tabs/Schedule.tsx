@@ -46,6 +46,14 @@ function timeline(day: Day, plan: PlanBlock[]): Entry[] {
   return entries.sort((a, b) => toMin(a.start) - toMin(b.start));
 }
 
+function weekDateLabel(from: string, to: string): string {
+  const [fy, fm, fd] = from.split("-").map(Number);
+  const [ty, tm, td] = to.split("-").map(Number);
+  if (fy !== ty) return `${fy}年${fm}月${fd}日—${ty}年${tm}月${td}日`;
+  if (fm !== tm) return `${fm}月${fd}日—${tm}月${td}日`;
+  return `${fm}月${fd}日—${td}日`;
+}
+
 function todayLocal(): string {
   const d = new Date();
   const p = (n: number) => String(n).padStart(2, "0");
@@ -165,10 +173,10 @@ export default function Schedule({
   onWeek: (w: number) => void;
   onRefresh: () => void;
 }) {
-  // 「每天学多少」是用户的设定，记住它；排期建议是已经算出来的结果，切页也不该丢
+  // 「每日学习多少」是用户的设定，记住它；排期建议是已经算出来的结果，切页也不该丢
   const [perDay, setPerDay] = useDraft("schedule.perDay", 120);
   const [plan, setPlan] = useKept<PlanBlock[] | null>("schedule.plan", null);
-  /** 学习习惯：单次学习 / 单次休息上限，存在后端 capacity_rule，这里以后端为准 */
+  /** 学习习惯：每次习 / 单次休息上限，存在后端 capacity_rule，这里以后端为准 */
   const [limits, setLimits] = useState<StudyLimits>({ maxBlockMinutes: 60, maxBreakMinutes: 5 });
   const [planning, setPlanning] = useState(false);
   const [savingPlan, setSavingPlan] = useState(false);
@@ -416,6 +424,13 @@ export default function Schedule({
 
   return (
     <div className="schedule">
+      <header className="view-heading">
+        <div><p className="eyebrow">{data.from.slice(0, 4)} 年</p><h2>日程</h2></div>
+        <div className="calendar-period" aria-label="当前显示周">
+          <strong>{weekDateLabel(data.from, data.to)}</strong>
+          <span>第 {data.week} 周，共 {data.term.total_weeks} 周</span>
+        </div>
+      </header>
       <div className="bar">
         <div className="nav">
           <button type="button" onClick={() => onWeek(data.week - 1)} disabled={data.week <= 1}>
@@ -431,86 +446,41 @@ export default function Schedule({
           >
             下一周 →
           </button>
-          <span className="weekbox">
-            第 {data.week} / {data.term.total_weeks} 周 · {data.from} ~ {data.to}
-          </span>
         </div>
 
         <div className="planbar">
-          <button
-            type="button"
-            className="primary"
-            onClick={() => {
-              const monday = data.days[0];
-              if (monday) openAdd(monday);
-            }}
-          >
-            ＋ 新建日程
+          <button type="button" className="primary" onClick={() => void runPlan("llm")} disabled={planning}>
+            {planning ? "安排中…" : "AI 安排"}
           </button>
-          <label>
-            每天学
-            <input
-              type="range"
-              min={30}
-              max={600}
-              step={30}
-              value={perDay}
-              onChange={(e) => setPerDay(Number(e.target.value))}
-            />
-            <b>{perDay} 分钟</b>
-          </label>
-          <label className="lim" title="学习习惯：单次学习不超过这么多分钟">
-            单次学
-            <input
-              type="number"
-              min={10}
-              max={240}
-              step={5}
-              value={limits.maxBlockMinutes}
-              onChange={(e) => setLimits({ ...limits, maxBlockMinutes: Number(e.target.value) })}
-            />
-            分钟
-          </label>
-          <label className="lim" title="学习习惯：块间休息不超过这么多分钟（课间不算）">
-            休息
-            <input
-              type="number"
-              min={0}
-              max={60}
-              step={1}
-              value={limits.maxBreakMinutes}
-              onChange={(e) => setLimits({ ...limits, maxBreakMinutes: Number(e.target.value) })}
-            />
-            分钟
-          </label>
-          <button type="button" onClick={() => void runPlan("llm")} disabled={planning}>
-            {planning ? "排期中…（qwen 在排）" : "让 qwen 排一版"}
-          </button>
-          <button type="button" onClick={() => void runPlan("rule")} disabled={planning}>
-            规则版
-          </button>
-          {plan && plan.length > 0 && (
-            <>
-              <button type="button" className="primary" onClick={savePlan} disabled={savingPlan}>
-                {savingPlan ? "保存中…" : `保存到日程（${plan.length} 块）`}
-              </button>
-              <button type="button" onClick={() => setPlan(null)}>
-                清除
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={() => void clearOccupiable()}
-            disabled={clearing}
-            title="只删 flexibility=2 的块（可被学习计划占用的空档/已保存的计划块）；正课与可微调安排不动。会先列出清单让你确认。"
-          >
-            {clearing ? "正在清理…" : "清空「可被占用」的日程"}
-          </button>
+          <details className="schedule-menu" onKeyDown={(e) => { if (e.key === "Escape") e.currentTarget.open = false; }}>
+            <summary>日程操作 <span aria-hidden="true">⌄</span></summary>
+            <div className="schedule-menu-list">
+              <button type="button" onClick={(e) => {
+                e.currentTarget.closest('details')?.removeAttribute('open');
+                const monday = data.days[0]; if (monday) openAdd(monday);
+              }}>新建日程</button>
+              <button type="button" disabled={planning} onClick={(e) => {
+                e.currentTarget.closest('details')?.removeAttribute('open'); void runPlan("rule");
+              }}>按规则安排</button>
+              <button type="button" className="schedule-menu-danger" disabled={clearing} onClick={(e) => {
+                e.currentTarget.closest('details')?.removeAttribute('open'); void clearOccupiable();
+              }}>{clearing ? "正在清理…" : "清除可调整日程"}</button>
+              <label className="schedule-daily-limit">每日学习 <b>{perDay} 分钟</b>
+                <input aria-label="每日学习分钟数" type="range" min={30} max={600} step={30} value={perDay} onChange={(e) => setPerDay(Number(e.target.value))} />
+              </label>
+            </div>
+          </details>
+          {plan && plan.length > 0 && <>
+            <button type="button" onClick={savePlan} disabled={savingPlan}>{savingPlan ? "保存中…" : `保存安排（${plan.length} 项）`}</button>
+            <button type="button" onClick={() => setPlan(null)}>取消安排</button>
+          </>}
+          <span className="save-status" role="status" aria-live="polite">
+            {notice === "已保存" ? "✓ 已保存" : ""}
+          </span>
         </div>
       </div>
 
-      {notice && <div className="notice">{notice}</div>}
+      {notice && notice !== "已保存" && <div className="notice">{notice}</div>}
 
       <div className="grid">
         {data.days.map((d) => (
@@ -546,7 +516,7 @@ export default function Schedule({
           <i className="dot pastdot" />
           已过去
         </span>
-        <span className="lg">点时间块可编辑，点「＋ 添加」可补一条</span>
+        
       </div>
 
       {draft && (
@@ -796,15 +766,11 @@ function DayCol({
           const past = isPastDay || (isToday && endMinuteFromDayStart(e.start, e.end) <= nowMin);
           const key = `${e.kind}-${e.start}-${i}`;
           if (e.kind === "gap") {
-            return (
-              <div className={`gap${past ? " past" : ""}${e.warning ? " warn" : ""}`} key={key}>
-                <span className="gt">
-                  {e.start}–{e.end}
-                </span>
-                <span className="gl">待填充 · {durationLabel(e.minutes)}</span>
-                {e.warning && <span className="gw">⚠ {e.warning}</span>}
+            return e.warning ? (
+              <div className="gap warn" key={key}>
+                <span className="gw">{spanLabel(e.start, e.end)} {e.warning}</span>
               </div>
-            );
+            ) : null;
           }
           if (e.kind === "plan") {
             return (
@@ -813,7 +779,7 @@ function DayCol({
                   {e.start}–{e.end}
                 </span>
                 <span className="title">{e.label ?? "学习计划"}</span>
-                <span className="intent">{e.minutes} 分钟 · 建议</span>
+                <span className="intent">{e.minutes} 分钟（建议）</span>
               </div>
             );
           }
@@ -861,7 +827,19 @@ function DayCol({
       </div>
 
       <div className="foot">
-        <span>空闲 {freeMin > 0 ? durationLabel(freeMin) : "无"}</span>
+        {freeMin > 0 ? (
+          <details className="free-details">
+            <summary>空闲共 {durationLabel(freeMin)}</summary>
+            <ul aria-label="空闲时段">
+              {day.free.map((slot, index) => (
+                <li key={`${slot.start}-${index}`}>
+                  <span>{spanLabel(slot.start, slot.end)}</span>
+                  <small>{durationLabel(slot.minutes)}</small>
+                </li>
+              ))}
+            </ul>
+          </details>
+        ) : <span>暂无空闲</span>}
         <button type="button" className="addbtn" onClick={() => onAdd(day)}>
           ＋ 添加
         </button>
