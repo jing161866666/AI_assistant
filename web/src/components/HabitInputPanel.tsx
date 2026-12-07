@@ -45,10 +45,22 @@ const KIND_OPTIONS = [
 export default function HabitInputPanel({
   subjects,
   onChanged,
+  fixedScope,
+  hideInvestment,
+  hideResources,
+  title,
 }: {
   /** 可选科目清单（来自科目注册表），只用来给习惯/资源选作用域 */
   subjects: Array<{ code: string; name: string }>;
   onChanged: () => void;
+  /** 固定作用域：科目页传该科代码，「我的习惯」传空串；固定后隐藏作用域选择器 */
+  fixedScope?: string;
+  /** 科目页隐藏各科投入占比，避免与「我的习惯」重复 */
+  hideInvestment?: boolean;
+  /** 科目页隐藏「在用的网课 / 教辅」 */
+  hideResources?: boolean;
+  /** 面板标题 */
+  title?: string;
 }) {
   const [habits, setHabits] = useState<ManualHabit[]>([]);
   const [windows, setWindows] = useState<StudyWindow[]>([]);
@@ -61,7 +73,7 @@ export default function HabitInputPanel({
    * 这是本面板自己的选择，跟「我的进度」页当前在看哪科无关——
    * 否则在进度页切个科目，习惯就被悄悄绑到那一科上了。
    */
-  const [scope, setScope] = useState("");
+  const [scope, setScope] = useState(fixedScope ?? "");
 
   const [dim, setDim] = useState("study_window");
   const [key, setKey] = useState("");
@@ -91,6 +103,10 @@ export default function HabitInputPanel({
       setErr((e as Error).message);
     }
   }, [scope]);
+
+  useEffect(() => {
+    if (fixedScope !== undefined) setScope(fixedScope);
+  }, [fixedScope]);
 
   useEffect(() => {
     void load();
@@ -156,22 +172,24 @@ export default function HabitInputPanel({
   return (
     <section className="panel">
       <div className="row between">
-        <h2>我的学习习惯（自己填）</h2>
+        <h2>{title ?? "我的学习习惯（自己填）"}</h2>
       </div>
 
-      <div className="row">
-        <label className="inline">
-          <span>作用域</span>
-          <select value={scope} onChange={(e) => setScope(e.target.value)}>
-            <option value="">个人共用（所有科目）</option>
-            {subjects.map((s) => (
-              <option key={s.code} value={s.code}>
-                仅 {s.name}（{s.code}）
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+      {fixedScope === undefined && (
+        <div className="row">
+          <label className="inline">
+            <span>作用域</span>
+            <select value={scope} onChange={(e) => setScope(e.target.value)}>
+              <option value="">个人共用（所有科目）</option>
+              {subjects.map((s) => (
+                <option key={s.code} value={s.code}>
+                  仅 {s.name}（{s.code}）
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
 
       {err && <div className="alert errbox">{err}</div>}
       {msg && <div className="alert">{msg}</div>}
@@ -204,82 +222,132 @@ export default function HabitInputPanel({
         </button>
       </div>
 
-      <h3>课下投入占比（时间怎么分）</h3>
-      {invest.length > 0 && (
-        <ul className="mdlist">
-          {invest.map((s) => {
-            const pct = s.weight == null ? "" : String(Math.round(s.weight * 100));
-            return (
-              <li key={s.code}>
-                <b>{s.name}</b>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  step={10}
-                  value={pct}
-                  placeholder="未设"
-                  style={{ width: 70, marginLeft: 8 }}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setInvest((prev) =>
-                      prev.map((x) =>
-                        x.code === s.code ? { ...x, weight: v === "" ? null : Number(v) / 100 } : x,
-                      ),
+      {!hideInvestment && (
+        <>
+          <h3>各科投入占比</h3>
+          {invest.length > 0 && (
+            <div className="setuptable">
+              <table>
+                <thead>
+                  <tr>
+                    <th>科目</th>
+                    <th>投入占比</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {invest.map((s) => {
+                    const pct = s.weight == null ? "" : String(Math.round(s.weight * 100));
+                    return (
+                      <tr key={s.code}>
+                        <td>{s.name}</td>
+                        <td>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step={10}
+                            value={pct}
+                            placeholder="未设"
+                            style={{ width: 80 }}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setInvest((prev) =>
+                                prev.map((x) =>
+                                  x.code === s.code
+                                    ? { ...x, weight: v === "" ? null : Number(v) / 100 }
+                                    : x,
+                                ),
+                              );
+                            }}
+                            onBlur={(e) => {
+                              const v = Number(e.target.value);
+                              if (Number.isFinite(v)) void setWeight(s.code, v);
+                            }}
+                          />
+                          <span className="meta"> %</span>
+                        </td>
+                      </tr>
                     );
-                  }}
-                  onBlur={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v)) void setWeight(s.code, v);
-                  }}
-                />
-                <span className="meta"> %</span>
-                <button type="button" className="chip" onClick={() => void setWeight(s.code, 0)}>
-                  水课（0%）
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
       )}
 
-      <h3>在用的网课 / 教辅</h3>
-      <div className="row">
-        <select value={rKind} onChange={(e) => setRKind(e.target.value)}>
-          {KIND_OPTIONS.map((k) => (
-            <option key={k.value} value={k.value}>
-              {k.label}
-            </option>
-          ))}
-        </select>
-        <input
-          value={rTitle}
-          onChange={(e) => setRTitle(e.target.value)}
-          placeholder="名称，如 CS50 / 王道数据结构"
-        />
-        <input
-          value={rUrl}
-          onChange={(e) => setRUrl(e.target.value)}
-          placeholder="链接（可留空）"
-        />
-        <select value={rStatus} onChange={(e) => setRStatus(e.target.value)}>
-          <option value="available">已有</option>
-          <option value="missing">缺，待上传</option>
-          <option value="unknown">不确定</option>
-        </select>
-        <button type="button" onClick={() => void addResource()} disabled={!rTitle}>
-          添加资源
-        </button>
-      </div>
+      {!hideResources && (
+        <>
+          <h3>在用的网课 / 教辅</h3>
+          <div className="row">
+            <select value={rKind} onChange={(e) => setRKind(e.target.value)}>
+              {KIND_OPTIONS.map((k) => (
+                <option key={k.value} value={k.value}>
+                  {k.label}
+                </option>
+              ))}
+            </select>
+            <input
+              value={rTitle}
+              onChange={(e) => setRTitle(e.target.value)}
+              placeholder="名称，如 CS50 / 王道数据结构"
+            />
+            <input
+              value={rUrl}
+              onChange={(e) => setRUrl(e.target.value)}
+              placeholder="链接（可留空）"
+            />
+            <select value={rStatus} onChange={(e) => setRStatus(e.target.value)}>
+              <option value="available">已有</option>
+              <option value="missing">缺，待上传</option>
+              <option value="unknown">不确定</option>
+            </select>
+            <button type="button" onClick={() => void addResource()} disabled={!rTitle}>
+              添加资源
+            </button>
+          </div>
 
-      {resources.length > 0 && (
-        <ul className="mdlist">
-          {resources.map((r) => (
-            <li key={r.id}>
-              <b>{r.title}</b>
-            </li>
-          ))}
-        </ul>
+          {resources.length > 0 && (
+            <div className="setuptable">
+              <table>
+                <thead>
+                  <tr>
+                    <th>名称</th>
+                    <th>类型</th>
+                    <th>状态</th>
+                    <th>链接</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {resources.map((r) => (
+                    <tr key={r.id}>
+                      <td>{r.title}</td>
+                      <td>{KIND_OPTIONS.find((k) => k.value === r.kind)?.label ?? r.kind}</td>
+                      <td>
+                        {r.local_status === "uploaded"
+                          ? "已上传"
+                          : r.local_status === "missing"
+                            ? "缺，待上传"
+                            : r.local_status === "unknown"
+                              ? "不确定"
+                              : "已有"}
+                      </td>
+                      <td>
+                        {r.url ? (
+                          <a href={r.url} target="_blank" rel="noreferrer">
+                            {r.url}
+                          </a>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
       )}
 
       <div className="row between" style={{ marginTop: 20 }}>

@@ -527,13 +527,8 @@ export default function Schedule({
               </button>
             </>
           )}
-          <span className="save-status" role="status" aria-live="polite">
-            {notice === "已保存" ? "✓ 已保存" : ""}
-          </span>
         </div>
       </div>
-
-      {notice && notice !== "已保存" && <div className="notice">{notice}</div>}
 
       <div className="grid">
         {data.days.map((d) => (

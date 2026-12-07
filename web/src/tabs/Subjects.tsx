@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api.ts";
+import HabitInputPanel from "../components/HabitInputPanel.tsx";
 import type { SubjectSummary } from "../types.ts";
 
 type Chapter = {
@@ -416,6 +417,7 @@ export default function Subjects({
                       <th>章节完成</th>
                       <th>错题处理</th>
                       <th>未掌握</th>
+                      <th>习惯</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -456,6 +458,7 @@ export default function Subjects({
                                 {s.mistakes.unresolved}
                               </span>
                             </td>
+                            <td>{s.habits} 条</td>
                           </tr>
                         );
                       })}
@@ -469,6 +472,16 @@ export default function Subjects({
             </>
           )}
         </section>
+        {subject && (
+          <HabitInputPanel
+            subjects={subjects.map((s) => ({ code: s.code, name: s.name }))}
+            onChanged={onChanged}
+            fixedScope={subject.code}
+            hideInvestment
+            hideResources
+            title={`${subject.name} 的学习习惯`}
+          />
+        )}
       </div>
       {modal && (
         <Dialog

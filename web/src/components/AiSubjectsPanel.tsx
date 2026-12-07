@@ -72,7 +72,6 @@ export default function AiSubjectsPanel({ onChanged }: { onChanged: () => void }
           {busy ? "保存中…" : "保存勾选"}
         </button>
       </div>
-      {msg && <div className="alert okbox">{msg}</div>}
       {err && <div className="alert errbox">{err}</div>}
     </section>
   );

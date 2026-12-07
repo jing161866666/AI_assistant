@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "./api.ts";
 import { useJobs } from "./jobs.tsx";
 import Ask from "./tabs/Ask.tsx";
+import Habits from "./tabs/Habits.tsx";
 import Mistakes from "./tabs/Mistakes.tsx";
 import Review from "./tabs/Review.tsx";
 import Schedule from "./tabs/Schedule.tsx";
@@ -10,7 +11,7 @@ import Subjects from "./tabs/Subjects.tsx";
 import TodoTab from "./tabs/Todo.tsx";
 import type { CourseInfo, SubjectSummary, WeekResponse } from "./types.ts";
 
-type Tab = "schedule" | "todo" | "ask" | "review" | "mistakes" | "subjects";
+type Tab = "schedule" | "todo" | "ask" | "review" | "mistakes" | "subjects" | "habits";
 
 const TABS: Array<{ key: Tab; label: string; icon: string }> = [
   {
@@ -42,6 +43,11 @@ const TABS: Array<{ key: Tab; label: string; icon: string }> = [
     key: "subjects",
     label: "科目与进度",
     icon: "M12 3 3 7.5 12 12l9-4.5L12 3ZM3 12.6l9 4.5 9-4.5M3 17l9 4.5 9-4.5",
+  },
+  {
+    key: "habits",
+    label: "我的习惯",
+    icon: "M12 20.5s-7-4.3-7-9.2A4.3 4.3 0 0 1 12 8a4.3 4.3 0 0 1 7 3.3c0 4.9-7 9.2-7 9.2Z",
   },
 ];
 
@@ -263,6 +269,7 @@ export default function App() {
             }}
           />
         )}
+        {tab === "habits" && <Habits subjects={subjects} onChanged={() => void loadCourses()} />}
       </main>
 
       {((setupNeeded && !setupSkipped) || showSetup) && (

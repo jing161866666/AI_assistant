@@ -272,11 +272,6 @@ export default function TodoTab() {
         </div>
 
         {!adding && err && <div className="alert errbox">{err}</div>}
-        {!adding && notice && (
-          <span className="reminder-notice" role="status">
-            {notice}
-          </span>
-        )}
 
         {todos.length === 0 && <div className="reminder-empty">暂无任务</div>}
         <ul className="reminder-list">

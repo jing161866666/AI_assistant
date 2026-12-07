@@ -147,7 +147,6 @@ export default function Setup({ onDone, onClose }: { onDone: () => void; onClose
           )}
         </div>
 
-        {msg && <div className="alert okbox">{msg}</div>}
         {err && <div className="alert errbox">{err}</div>}
 
         {rows && rows.length > 0 && (
@@ -178,7 +177,7 @@ export default function Setup({ onDone, onClose }: { onDone: () => void; onClose
         )}
 
         {applied && (
-          <div className="alert okbox">
+          <div className="alert">
             <p>
               已写 {applied.scheduleAdded} 节日程，登记 {applied.subjects.length} 门课
             </p>

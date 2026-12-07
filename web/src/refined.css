@@ -1670,3 +1670,11 @@ button:focus-visible {
   border: 0;
   min-inline-size: 0;
 }
+
+/* 界面不再显示绿色提示条 */
+.notice,
+.okbox,
+.reminder-notice,
+.save-status {
+  display: none !important;
+}
