@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from datetime import date as date_cls
+from datetime import date as date_cls, datetime
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +25,6 @@ from . import course_match, rag, repo_conversation, router, timetable, tools, vi
 from .db import Store, open_store
 from .extractors import extract_habits, extract_todo_drafts, parse_window_key, resolve_course_by_name
 from .llm import LlmClient, check_env
-from .planning import plan_study
 from .retrieval import open_textbook, retrieve, textbook_info
 from .repo_habit import (
     add_manual,
@@ -675,6 +674,32 @@ def create_web_app(
         )
         todo_count = len(list_todos(store))
 
+        def rule_todo_payload():
+            from .planning import plan_todos
+            occs = expand_occurrences(term, list_schedules(store), list_exceptions(store),
+                teaching_days(store, start, end), start=start, end=end)
+            result = plan_todos(todos=list_todos(store), occs=occs, prefs=list_preferences(store),
+                start=start, end=end, today=_today(), per_day_minutes=per_day,
+                max_chunk=block_cap, break_minutes=break_cap,
+                now_minutes=datetime.now().hour * 60 + datetime.now().minute if _today() == date_cls.today().isoformat() else 0)
+            return {
+                "blocks": [{"date": bl.date, "start": bl.start, "end": bl.end, "minutes": bl.minutes,
+                            "course_code": bl.course_code, "kind": bl.kind,
+                            "label": ensure_subject_label(bl.task, bl.course_code, names), "todo_id": bl.todo_id}
+                           for bl in result.accepted],
+                "todoShortfall": [{"todo_id": t.todo_id, "title": t.title, "due_date": t.due_date,
+                                   "planned": t.planned, "needed": t.needed} for t in result.todo_shortfall],
+            }
+
+        if b.get("mode", "llm") == "rule" and todo_count:
+            result = rule_todo_payload()
+            return {**result, "source": "rule", "todoCount": todo_count,
+                    "totalMinutes": sum(bl["minutes"] for bl in result["blocks"]),
+                    "perDayMinutes": per_day, "model": None, "dropped": [],
+                    "limits": {"maxBlockMinutes": limits[0], "maxBreakMinutes": limits[1]},
+                    "hint": "优先安排待办任务；未排满的任务请查看缺口。" if result["todoShortfall"] else None,
+                    "preferences": {"windows": [], "weights": []}}
+
         if b.get("mode", "llm") == "rule":
             blocks = plan_study(
                 start=start,
@@ -821,50 +846,25 @@ def create_web_app(
                 source = "failed"
                 blocks = []
                 llm_error = str(e)
-                # 模型连不上时给规则版兜底（标明来源，不冒充模型结果）
-                fallback = plan_study(
-                    start=start,
-                    end=end,
-                    term=term,
-                    rows=list_schedules(store),
-                    exceptions=list_exceptions(store),
-                    teaching_days=teaching_days(store, start, end),
-                    prefs=list_preferences(store),
-                    limits=limits,
-                    weights=weights,
-                    names=names,
-                    per_day_minutes=per_day,
-                    max_block_minutes=block_cap,
-                    max_break_minutes=break_cap,
-                )
-                if fallback:
-                    blocks = [
-                        {
-                            "date": bl.date,
-                            "start": bl.start,
-                            "end": bl.end,
-                            "minutes": bl.minutes,
-                            "course_code": bl.course_code,
-                            "kind": bl.kind,
-                            "label": bl.label,
-                        }
-                        for bl in fallback
-                    ]
+                # 失败兜底使用相同的 Todo 硬约束，不能虚报全部排完。
+                if todo_count:
+                    fallback = rule_todo_payload()
+                    blocks, shortfall = fallback["blocks"], fallback["todoShortfall"]
+                else:
+                    fallback_blocks = plan_study(start=start, end=end, term=term, rows=list_schedules(store),
+                        exceptions=list_exceptions(store), teaching_days=teaching_days(store, start, end),
+                        prefs=list_preferences(store), limits=limits, weights=weights, names=names,
+                        courses=allow_codes, per_day_minutes=per_day, max_block_minutes=block_cap,
+                        max_break_minutes=break_cap)
+                    blocks = [{"date": bl.date, "start": bl.start, "end": bl.end, "minutes": bl.minutes,
+                               "course_code": bl.course_code, "kind": bl.kind, "label": bl.label}
+                              for bl in fallback_blocks]
+                if blocks:
                     source = "rule"
-                    lowered = llm_error.lower()
-                    network = any(
-                        k in lowered
-                        for k in ("timeout", "timed out", "connect", "connection", "handshake", "network", "proxy")
-                    )
-                    reason = (
-                        f"模型接口连不上（{llm_error[:60]}）"
-                        if network
-                        else f"模型这次没排出可用方案（{llm_error[:60]}）"
-                    )
-                    hint = (
-                        f"{reason}，已自动改用规则版生成"
-                        f"（{len(blocks)} 块，不依赖模型）。保存前可先过一眼。"
-                    )
+                network = any(k in llm_error.lower() for k in ("timeout", "timed out", "connect", "network", "proxy"))
+                reason = "模型接口连不上" if network else "AI 排期失败"
+                hint = reason + ("，已自动改用规则版。" if blocks else "，已尝试规则排期。") + ("部分待办未排满，请查看缺口。" if shortfall else "")
+
         else:
             hint = "还没有任何可用教材库或投入占比：先去「科目与进度」加科目/建教材库，或直接建 Todo。"
 
@@ -1018,7 +1018,7 @@ def create_web_app(
 
     # ── 章节进度（「科目与进度」页） ─────────────────────
     def profile(course: str) -> dict[str, Any]:
-        code = course.strip().upper()
+        code = registered_course(course)
         learned = sorted(learned_set(store, code))
         top = max_learned(store, code)
         gaps = [n for n in range(1, (top or 0) + 1) if n not in set(learned)] if top else []
@@ -1094,7 +1094,7 @@ def create_web_app(
     @app.post("/api/progress")
     async def progress_set(request: Request) -> dict[str, Any]:
         b = await request.json()
-        code = str(b.get("course", "")).strip().upper()
+        code = registered_course(b.get("course", ""))
         no = int(b.get("chapterNo", 0))
         status = b.get("status", "done")
         if not 1 <= no <= 40:
@@ -1108,7 +1108,7 @@ def create_web_app(
     @app.post("/api/progress/advance")
     async def progress_advance(request: Request) -> dict[str, Any]:
         b = await request.json()
-        code = str(b.get("course", "")).strip().upper()
+        code = registered_course(b.get("course", ""))
         no = int(b.get("chapterNo", 0))
         if not 1 <= no <= 40:
             raise fail("chapterNo 必须是 1-40 的整数")
@@ -1356,9 +1356,14 @@ def create_web_app(
     @app.post("/api/mistakes/{mistake_id}/attempt")
     async def mistake_attempt(mistake_id: int, request: Request) -> dict[str, Any]:
         b = await request.json()
-        add_attempt(store, mistake_id, correct=bool(b.get("correct")), my_answer=b.get("myAnswer"))
+        if not isinstance(b.get("correct"), bool):
+            raise fail("correct 必须为布尔值")
+        try:
+            add_attempt(store, mistake_id, correct=b["correct"], my_answer=b.get("myAnswer"))
+        except ValueError as exc:
+            raise fail(str(exc), 404) from exc
         m = get_mistake(store, mistake_id)
-        return {"ok": True, "mistake": mistake_json(m) if m else None}
+        return {"ok": True, "mistake": mistake_json(m), "resolved": bool(m.resolved), "attempts": mistake_json(m)["attempts"]}
 
     @app.patch("/api/mistakes/{mistake_id}")
     async def mistake_patch(mistake_id: int, request: Request) -> dict[str, Any]:
@@ -1405,6 +1410,25 @@ def create_web_app(
         candidates = router.ai_candidates(store, textbook_dir)
         return router.routing_text(current, candidates), candidates, current
 
+    def registered_course(raw: str) -> str:
+        code = str(raw or "").strip().upper()
+        sub = get_subject(store, code)
+        if not sub or not sub.active:
+            raise fail("科目未登记或已停用", 404)
+        return code
+
+    def resolve_input_course(course: str, question: str, images: list):
+        candidates = router.ai_candidates(store, textbook_dir)
+        current = {"code": course, "name": course}
+        if course:
+            course = registered_course(course)
+            current = {"code": course, "name": get_subject(store, course).course_name}
+            route = router.resolve_route(candidates, current, course)
+        else:
+            guess = router.route_question(llm, question, candidates, current, images=images)
+            route = router.resolve_route(candidates, current, guess)
+        return route.get("code") or "", route, router.routing_text(current, candidates)
+
     @app.post("/api/ask")
     async def ask_endpoint(request: Request) -> dict[str, Any]:
         b = await request.json()
@@ -1414,14 +1438,11 @@ def create_web_app(
         course = (b.get("course") or "").strip().upper()
         images = b.get("images") or []
         t0 = time.time()
-        route: dict[str, Any] | None = None
+        course, route, route_text = resolve_input_course(course, question, images)
         if course:
             hits, _ = retrieval_for(course, question)
-            route_text, candidates, current = routing_for(course)
             profile = rag.profile_text(store, course) + "\n\n" + route_text
             out = rag.ask(llm, question, hits=hits, profile=profile, images=images)
-            guess = router.route_question(llm, question, candidates, current)
-            route = router.resolve_route(candidates, current, guess)
         else:
             out = rag.ask_general(llm, question, images=images)
         ms = int((time.time() - t0) * 1000)
@@ -1476,15 +1497,11 @@ def create_web_app(
             bank_snapshot: dict | None = None
             model_name: str | None = None
             try:
-                profile = None
-                candidates: list = []
-                current = {"code": course, "name": course}
-                if course:
-                    route_text, candidates, current = routing_for(course)
-                    profile = rag.profile_text(store, course) + "\n\n" + route_text
+                effective_course, input_route, route_text = resolve_input_course(course, question, images)
+                profile = ((rag.profile_text(store, effective_course) + "\n\n") if effective_course else "") + route_text
 
                 if my_answer.strip():
-                    hits, _ = retrieval_for(course, f"{question} {my_answer}"[:400])
+                    hits, _ = retrieval_for(effective_course, f"{question} {my_answer}"[:400])
                     events = rag.review_stream(
                         llm,
                         question,
@@ -1496,7 +1513,7 @@ def create_web_app(
                         detail=detail,
                     )
                 else:
-                    hits, bank = retrieval_for(course, question, with_bank=True)
+                    hits, bank = retrieval_for(effective_course, question, with_bank=True)
                     events = rag.solve_stream(
                         llm,
                         question,
@@ -1532,16 +1549,12 @@ def create_web_app(
                         continue  # 由这里统一发 done（要带 ms）
                     yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
 
-                subject_route = None
-                if my_answer.strip() and grade is not None:
-                    subject_route = router.resolve_route(
-                        candidates, current, str(grade.get("subject_guess") or "")
-                    )
-                    yield f"data: {json.dumps({'type': 'subject', 'route': subject_route}, ensure_ascii=False)}\n\n"
+                subject_route = input_route
+                yield f"data: {json.dumps({'type': 'subject', 'route': subject_route}, ensure_ascii=False)}\n\n"
 
                 turn = repo_conversation.save_turn(
                     store,
-                    course=course or "GENERAL",
+                    course=effective_course or "GENERAL",
                     kind="grade" if my_answer.strip() else "solve",
                     question=question,
                     answer="".join(text_parts),
@@ -1575,8 +1588,9 @@ def create_web_app(
         course = (b.get("course") or "").strip().upper()
         images = b.get("images") or []
         t0 = time.time()
+        course, route, route_text = resolve_input_course(course, question, images)
         hits, _ = retrieval_for(course, f"{question} {my_answer}"[:400])
-        profile = rag.profile_text(store, course) if course else None
+        profile = ((rag.profile_text(store, course) + "\n\n") if course else "") + route_text
         result = rag.review(
             llm,
             question,
@@ -1620,7 +1634,8 @@ def create_web_app(
         return {
             "ok": True,
             "mode": view["mode"],
-            "view": view,
+            "view": {**view, "subject": route},
+            "subject": route,
             "question": question,
             "myAnswer": my_answer or None,
             "turn": {
@@ -1714,7 +1729,7 @@ def create_web_app(
         try:
             m = add_mistake(
                 store,
-                course_code=b.get("course"),
+                course_code=registered_course(b["course"]) if b.get("course") else None,
                 title=b.get("title") or ("图片题" if artifact_id else "错题"),
                 raw_text=raw_text,
                 my_answer=b.get("my_answer"),
@@ -1885,36 +1900,12 @@ def create_web_app(
             raise fail("没有可导入的课程行")
         if len(raw) > 100:
             raise fail("一次最多导入 100 行")
-        rows = []
-        for r in raw:
-            title = str(r.get("title") or "").strip()
-            weekday = r.get("weekday")
-            start = str(r.get("start") or "")
-            end = str(r.get("end") or "")
-            if (
-                title
-                and isinstance(weekday, int)
-                and 1 <= weekday <= 7
-                and timetable.TIME_RE.match(start)
-                and timetable.TIME_RE.match(end)
-            ):
-                rows.append(
-                    {
-                        "title": title,
-                        "weekday": weekday,
-                        "start": start,
-                        "end": end,
-                        "location": r.get("location"),
-                    }
-                )
-        if not rows:
-            raise fail("课程行都不合法（缺标题/周几/时间）")
-        out = timetable.apply_timetable(
-            store,
-            rows,
-            week_start=int(b.get("weekStart") or 1),
-            week_end=b.get("weekEnd"),
-        )
+        if any(not isinstance(row, dict) for row in raw):
+            raise fail("课程行必须是对象")
+        try:
+            out = timetable.apply_timetable(store, raw, week_start=int(b.get("weekStart", 1)), week_end=b.get("weekEnd"))
+        except (ValueError, TypeError) as exc:
+            raise fail(str(exc)) from exc
         return {"ok": True, **out}
 
     @app.post("/api/habits/extract")

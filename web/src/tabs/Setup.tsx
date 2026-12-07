@@ -91,7 +91,7 @@ export default function Setup({ onDone, onClose }: { onDone: () => void; onClose
           <h2>首次设置：导入课表</h2>
           {onClose && (
             <button type="button" className="link" onClick={onClose}>
-              稍后再说
+              稍后设置
             </button>
           )}
         </div>

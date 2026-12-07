@@ -4,6 +4,7 @@ import "katex/dist/katex.min.css";
 import App from "./App.tsx";
 import { JobsProvider } from "./jobs.tsx";
 import "./styles.css";
+import "./refined.css";
 
 /**
  * 错误边界：任何渲染期异常都显示具体报错，而不是白屏。

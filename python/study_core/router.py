@@ -1,4 +1,4 @@
-"""科目路由：模型只在「已勾选允许 AI 辅助」的科目里挑一个，代码做白名单校验。
+"""科目路由：模型只在「已登记并启用」的科目里挑一个，代码做白名单校验。
 
 对应 TS 的 `src/rag/subject-router.ts`。分工：
 - "这道题属于哪一科" = 判断 → 模型；
@@ -31,8 +31,6 @@ class Candidate:
 def ai_candidates(store, textbook_dir=None) -> list[Candidate]:
     out: list[Candidate] = []
     for s in list_subjects(store):
-        if not s.ai_enabled:
-            continue
         chapters = 0
         ready = bool(s.textbook_file)
         if ready and textbook_dir is not None:
@@ -64,9 +62,9 @@ def ai_candidates(store, textbook_dir=None) -> list[Candidate]:
 def routing_text(current: dict, candidates: list[Candidate]) -> str:
     lines = ["【科目路由】", f"当前科目：{current['code']} {current['name']}"]
     if not candidates:
-        lines.append("用户还没有勾选任何允许 AI 辅助的科目：subject_guess 固定填 unsure，不要猜。")
+        lines.append("用户还没有登记任何启用的科目：subject_guess 固定填 unsure，不要猜。")
         return "\n".join(lines)
-    lines.append("用户勾选允许 AI 辅助的科目（subject_guess 只能从这些代码里选）：")
+    lines.append("已登记并启用的科目（subject_guess 只能从这些代码里选）：")
     for c in candidates:
         progress = "还没设进度" if c.max_chapter_no is None else f"已学到第 {c.max_chapter_no} 章"
         kb = f"知识库 {c.chapters} 章" if c.textbook_ready else "知识库未构建"
@@ -125,12 +123,12 @@ def resolve_route(candidates: list[Candidate], current: dict, raw_guess: str) ->
             "name": None,
             "mismatch": False,
             "reason": (
-                f"模型给出「{raw_guess[:30]}」，但不在已勾选科目里，按未归类处理"
+                f"模型给出「{raw_guess[:30]}」，但不在已登记科目里，按未归类处理"
                 if str(raw_guess).strip()
                 else "模型没有给出科目判断（按未归类处理）"
             ),
         }
-    mismatch = hit.code != current["code"]
+    mismatch = bool(current["code"]) and hit.code != current["code"]
     return {
         "raw": raw_guess,
         "currentCode": current["code"],
@@ -146,24 +144,25 @@ def resolve_route(candidates: list[Candidate], current: dict, raw_guess: str) ->
     }
 
 
-def route_question(client, question: str, candidates: list[Candidate], current: dict) -> str:
+def route_question(client, question: str, candidates: list[Candidate], current: dict, *, images=None) -> str:
     """单独给「问教材」用的分科小调用（它没有结构化 META）。"""
 
     if not candidates:
         return ""
-    cfg = client.config("extract")
     listing = "\n".join(
         f"- {c.code} {c.name}" + ("" if c.textbook_ready else "（暂无教材库）") for c in candidates
     )
+    from .rag import user_content
+
     raw = client.chat(
         "extract",
         [
             {"role": "system", "content": ROUTE_SYSTEM},
             {
                 "role": "user",
-                "content": (
+                "content": user_content(
                     f"可选科目：\n{listing}\n\n当前科目：{current['code']} {current['name']}\n"
-                    f"题目：\n{question[:1200]}"
+                    f"题目：\n{question[:1200]}", images
                 ),
             },
         ],

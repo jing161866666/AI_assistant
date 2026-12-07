@@ -188,7 +188,20 @@ export default function ImageInput({
         }}
         title="点击选择图片，或把图片拖进来，或直接 Ctrl+V 粘贴截图"
       >
-        <span className="ico">🖼</span>
+        <svg
+          className="ico"
+          width="20"
+          height="20"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          aria-hidden="true"
+        >
+          <rect x="3" y="3" width="18" height="18" rx="3" />
+          <circle cx="8" cy="8" r="1.5" />
+          <path d="m3 17 5-5 4 4 4-6 5 7" />
+        </svg>
         <span>{label}</span>
       </button>
       <input

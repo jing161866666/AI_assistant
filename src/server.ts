@@ -80,10 +80,8 @@ import { migrateAllSubjectMemory } from "./memory/subject-db.js";
 import {
   addSubject,
   aiCandidates,
-  aiSubjectCodes,
   archiveSubject,
   getSubject,
-  isAiSubject,
   listSubjects,
   normalizeCourseCode,
   setAiSubjects,
@@ -1035,6 +1033,7 @@ const outlineKey = (course: { code: string; file: string }): string =>
  * 用户改过的章名在这里合并进来——模型看到的名称与界面一致。
  */
 function outlineFor(course: { code: string; file: string }): ChapterOutlineItem[] {
+  if (!course.file || !textbookMeta(course.file)) return [];
   const key = outlineKey(course);
   const hit = outlineCache.get(key);
   if (hit) return hit;
@@ -1100,23 +1099,21 @@ function requireCourse(raw: unknown, reply: FastifyReply): CourseRef | null {
   return null;
 }
 
-/**
- * 进度 / 错题本的第二道闸：科目必须是用户勾选「允许 AI 辅助」的。
- *
- * 先走 requireCourse（未登记、没建库各自报错），再校验授权。
- * 不用 404 而用 403：科目确实存在，只是用户没同意让 AI 记录它。
- */
-function requireAiCourse(raw: unknown, reply: FastifyReply): CourseRef | null {
-  const ref = requireCourse(raw, reply);
-  if (!ref) return null;
-  if (!isAiSubject(db, ref.code)) {
-    void reply.code(403).send({
-      ok: false,
-      error: `科目 ${ref.code} 未勾选「允许 AI 辅助」，进度与错题本不可用：先到「科目」页勾选`,
-    });
+/** 本地数据仅要求科目已登记并启用，不依赖 AI 开关或教材库。 */
+function requireLocalCourse(raw: unknown, reply: FastifyReply): CourseRef | null {
+  let code: string;
+  try {
+    code = normalizeCourseCode(typeof raw === "string" ? raw.trim() : ENV_COURSE);
+  } catch {
+    void reply.code(400).send({ ok: false, error: "请选择已登记的科目" });
     return null;
   }
-  return ref;
+  const sub = getSubject(db, code);
+  if (!sub?.active) {
+    void reply.code(404).send({ ok: false, error: "科目未登记或已停用" });
+    return null;
+  }
+  return courseRef(code) ?? { code, name: sub.name, file: "", chapters: 0 };
 }
 
 /**
@@ -2078,13 +2075,9 @@ app.get<{ Querystring: { errorType?: string; unresolved?: string; course?: strin
         .code(400)
         .send({ ok: false, error: `科目 ${course} 未登记：先在「科目」页添加` });
     }
-    if (course && !isAiSubject(db, course)) {
-      return reply.code(403).send({
-        ok: false,
-        error: `科目 ${course} 未勾选「允许 AI 辅助」，错题本不可用：先到「科目」页勾选`,
-      });
-    }
-    const allowed = aiSubjectCodes(db);
+    const allowed = listSubjects(db)
+      .filter((s) => s.active)
+      .map((s) => s.code);
     const scope = course
       ? { courseCode: course }
       : { courseCodes: allowed, includeUnassigned: true };
@@ -2121,8 +2114,10 @@ app.get<{ Querystring: { errorType?: string; unresolved?: string } }>(
       {
         errorType: req.query.errorType,
         onlyUnresolved: req.query.unresolved === "1",
-        // "全部科目"也只开放勾选 AI 辅助的课；未归类的旧记录仍保留
-        courseCodes: aiSubjectCodes(db),
+        // 本地错题覆盖全部启用科目，保留未归类记录。
+        courseCodes: listSubjects(db)
+          .filter((s) => s.active)
+          .map((s) => s.code),
       },
     );
     return {
@@ -2170,13 +2165,6 @@ app.post<{
       return reply
         .code(400)
         .send({ ok: false, error: `科目 ${courseCode} 未登记：先在「科目」页添加` });
-    }
-    // 错题本只收"用户勾选允许 AI 辅助"的科目：没勾的课不写记忆
-    if (!isAiSubject(db, courseCode)) {
-      return reply.code(403).send({
-        ok: false,
-        error: `科目 ${courseCode} 未勾选「允许 AI 辅助」，不能存入错题本：先到「科目」页勾选`,
-      });
     }
   }
 
@@ -2298,7 +2286,7 @@ app.post<{ Params: { id: string }; Body: { correct?: boolean; myAnswer?: string 
 
 /** 画像 + 进度总览，前端「我的进度」页用 */
 app.get<{ Querystring: { course?: string } }>("/api/progress", async (req, reply) => {
-  const course = requireAiCourse(req.query.course, reply);
+  const course = requireLocalCourse(req.query.course, reply);
   if (!course) return;
   return { ok: true, ...profileSummary(db, course.code), course: course.code };
 });
@@ -2308,7 +2296,7 @@ app.post<{
   Body: { course?: string; chapterNo?: number; chapterTitle?: string; status?: ChapterStatus };
 }>("/api/progress", async (req, reply) => {
   const b = req.body ?? {};
-  const course = requireAiCourse(b.course, reply);
+  const course = requireLocalCourse(b.course, reply);
   if (!course) return;
   const no = Number(b.chapterNo);
   const status = (b.status ?? "done") as ChapterStatus;
@@ -2332,7 +2320,7 @@ app.post<{
 
 /** 清空一门课的全部章节进度（整行删除，不写一堆 not_started 空行） */
 app.delete<{ Querystring: { course?: string } }>("/api/progress", async (req, reply) => {
-  const course = requireAiCourse(req.query.course, reply);
+  const course = requireLocalCourse(req.query.course, reply);
   if (!course) return;
   const removed = clearChapterProgress(db, course.code);
   return { ok: true, removed, ...profileSummary(db, course.code), course: course.code };
@@ -2342,7 +2330,7 @@ app.delete<{ Querystring: { course?: string } }>("/api/progress", async (req, re
 app.post<{ Body: { course?: string; chapterNo?: number } }>(
   "/api/progress/advance",
   async (req, reply) => {
-    const course = requireAiCourse(req.body?.course, reply);
+    const course = requireLocalCourse(req.body?.course, reply);
     if (!course) return;
     const no = Number(req.body?.chapterNo);
     if (!Number.isInteger(no) || no < 1 || no > 40) {
@@ -2360,7 +2348,7 @@ app.post<{ Body: { course?: string; chapterNo?: number } }>(
 
 /** 当前注入给模型的画像原文，用于肉眼核对"模型到底看到了什么" */
 app.get<{ Querystring: { course?: string } }>("/api/profile/prompt", async (req, reply) => {
-  const course = requireAiCourse(req.query.course, reply);
+  const course = requireLocalCourse(req.query.course, reply);
   if (!course) return;
   return {
     ok: true,
@@ -2384,6 +2372,14 @@ function chapterListOf(course: CourseRef): Array<{
   const progress = new Map(
     listChapterProgress(db, course.code).map((p) => [Number(p.chapter_no), p.status]),
   );
+  if (!outline.length)
+    return listChapterProgress(db, course.code).map((p) => ({
+      chapter_no: Number(p.chapter_no),
+      chapter_title: p.chapter_title ?? `第 ${p.chapter_no} 章`,
+      library_title: "",
+      edited: false,
+      status: p.status,
+    }));
   return outline.map((o) => ({
     chapter_no: o.chapterNo,
     chapter_title: o.title,
@@ -2395,7 +2391,7 @@ function chapterListOf(course: CourseRef): Array<{
 
 /** 章节清单：用于前端渲染进度条（含未开始章节） */
 app.get<{ Querystring: { course?: string } }>("/api/progress/chapters", async (req, reply) => {
-  const course = requireAiCourse(req.query.course, reply);
+  const course = requireLocalCourse(req.query.course, reply);
   if (!course) return;
   return { ok: true, course: course.code, chapters: chapterListOf(course) };
 });
@@ -2408,7 +2404,7 @@ app.get<{ Querystring: { course?: string } }>("/api/progress/chapters", async (r
 app.put<{ Params: { no: string }; Body: { course?: string; title?: string } }>(
   "/api/progress/chapters/:no",
   async (req, reply) => {
-    const course = requireAiCourse(req.body?.course, reply);
+    const course = requireLocalCourse(req.body?.course, reply);
     if (!course) return;
     const no = Number(req.params.no);
     if (!Number.isInteger(no) || no < 1 || no > 40) {
@@ -2440,8 +2436,8 @@ app.put<{ Params: { no: string }; Body: { course?: string; title?: string } }>(
  * 不做加权合并——两门课的"第 5 章"完全不是一回事，合成一个总进度只会误导。
  */
 app.get("/api/progress/overview", async () => {
-  // 总览也只列"用户勾选允许 AI 辅助"的科目：没勾的课不该出现在进度页
-  const subjects = listSubjects(db).filter((s) => s.active && s.ai_enabled);
+  // 本地进度总览列出全部启用科目，与 AI 开关解耦。
+  const subjects = listSubjects(db).filter((s) => s.active);
   return {
     ok: true,
     subjects,

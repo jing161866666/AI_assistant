@@ -2,23 +2,14 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../api.ts";
 import MathText from "../components/MathText.tsx";
 import { fileToDataUrl } from "../img.ts";
-import type { Mistake, MistakeGroup, MistakeStats } from "../types.ts";
+import type { Mistake, MistakeStats } from "../types.ts";
 import { ERROR_LABEL } from "../types.ts";
 
-/**
- * 错题本。
- *
- * 两种视图：
- *   - 当前科目（默认）：统计与列表同口径，日常改错用；
- *   - 全部科目：按科目归类，每科一组，没有科目的旧记录会单独成组。
- * 切换科目不影响已保存的错题——它们本来就按 course_code 分开放。
- */
+/** 按所选科目展示错题，以掌握状态筛选。 */
 export default function Mistakes({ course }: { course?: string }) {
-  const [mode, setMode] = useState<"course" | "all">("course");
   const [list, setList] = useState<Mistake[]>([]);
-  const [groups, setGroups] = useState<MistakeGroup[]>([]);
   const [stats, setStats] = useState<MistakeStats | null>(null);
-  const [filter, setFilter] = useState<string>("");
+  const [filter, setFilter] = useState<"all" | "unresolved" | "resolved">("all");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState<number | null>(null);
@@ -29,23 +20,20 @@ export default function Mistakes({ course }: { course?: string }) {
     setBusy(true);
     setErr(null);
     try {
-      if (mode === "all") {
-        const r = await api.mistakeGroups();
-        setGroups(r.groups);
+      if (!course) {
+        setList([]);
         setStats(null);
-      } else {
-        // 只取当前科目的错题：统计与列表必须同口径，否则数字对不上
-        const r = await api.mistakes(course);
-        setList(r.mistakes);
-        setStats(r.stats);
-        setGroups([]);
+        return;
       }
+      const r = await api.mistakes(course);
+      setList(r.mistakes);
+      setStats(r.stats);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
       setBusy(false);
     }
-  }, [course, mode]);
+  }, [course]);
 
   useEffect(() => {
     void load();
@@ -69,7 +57,9 @@ export default function Mistakes({ course }: { course?: string }) {
     }
   };
 
-  const shown = filter ? list.filter((m) => (m.error_type ?? "unknown") === filter) : list;
+  const shown = list.filter(
+    (m) => filter === "all" || (filter === "resolved" ? m.resolved === 1 : m.resolved === 0),
+  );
 
   /** 补传截图：旧错题保存时没存原图，用户手里还有图就能补回来 */
   const attach = async (id: number, file: File): Promise<void> => {
@@ -91,18 +81,16 @@ export default function Mistakes({ course }: { course?: string }) {
     const expanded = open === m.id;
     /** 题干：旧截图题只有转录文字，标题是占位的「图片题」，这时用 raw_text 展示 */
     const raw = m.raw_text?.trim() ?? "";
-    const stem = raw && raw !== m.title ? raw : null;
+    const stem = raw || m.title?.trim() || "暂无题干，请补传题目截图";
     return (
       <article className={`mk${m.resolved ? " done" : ""}`} key={m.id}>
         <header>
-          {m.course_code && <span className="tag subj">{m.course_code}</span>}
-          <span className={`tag et-${m.error_type ?? "unknown"}`}>
-            {ERROR_LABEL[m.error_type ?? "unknown"] ?? m.error_type}
+          <span className={`tag ${m.resolved === 1 ? "ok" : "pending"}`}>
+            {m.resolved === 1 ? "已掌握" : "未掌握"}
           </span>
-          {m.resolved === 1 && <span className="tag ok">已掌握</span>}
           <span className="mkdate">{m.saved_at.slice(0, 16)}</span>
           <button type="button" className="link" onClick={() => setOpen(expanded ? null : m.id)}>
-            {expanded ? "收起" : "展开"}
+            {expanded ? "收起答案" : "查看答案"}
           </button>
         </header>
         {m.artifact_id ? (
@@ -123,28 +111,25 @@ export default function Mistakes({ course }: { course?: string }) {
             />
           </a>
         ) : null}
-        {m.artifact_id ? (
-          <p className="mkq mkcaption">
-            {`截图原题${m.title && m.title !== "图片题" ? `：${m.title}` : ""}`}
-          </p>
-        ) : expanded && stem ? (
-          // 没有原图时，至少把题干完整展示出来（截图题的转录文字就在这里）
-          <>
-            <h4 className="mkstem">题目</h4>
+        {!m.artifact_id && (
+          <div className="mk-question">
             <MathText text={stem} />
-          </>
-        ) : (
-          <p className="mkq">{m.title}</p>
-        )}
-        {!m.artifact_id && !expanded && stem && (
-          <p className="mkq">{m.title === "图片题" ? "截图题（展开看题干）" : m.title}</p>
+          </div>
         )}
         {!m.artifact_id && (m.source === "photo" || m.title === "图片题") && (
           <p className="mknoimg">
             这张错题是旧版本保存的，没有存原图；可以在下面「补传截图」补回来。
           </p>
         )}
-        {m.error_detail && <p className="mkcause">错因：{m.error_detail}</p>}
+        {(m.error_detail || m.error_type) && (
+          <div className="mkcause">
+            <span>错因</span>
+            {m.error_type && (
+              <span className="mk-error-type">{ERROR_LABEL[m.error_type] ?? m.error_type}</span>
+            )}
+            {m.error_detail && <p>{m.error_detail}</p>}
+          </div>
+        )}
 
         {expanded && (
           <div className="mkbody">
@@ -211,98 +196,47 @@ export default function Mistakes({ course }: { course?: string }) {
     <div className="page">
       <section className="panel">
         <div className="row between">
-          <h2>错题本{mode === "course" && course ? ` · ${course}` : " · 全部科目"}</h2>
-          <span className="row">
-            <button
-              type="button"
-              className={mode === "course" ? "on" : ""}
-              onClick={() => setMode("course")}
-            >
-              当前科目
-            </button>
-            <button
-              type="button"
-              className={mode === "all" ? "on" : ""}
-              onClick={() => setMode("all")}
-            >
-              全部科目
-            </button>
-            <button type="button" onClick={() => void load()} disabled={busy}>
-              刷新
-            </button>
-          </span>
+          <h2>错题本</h2>
+          <button type="button" onClick={() => void load()} disabled={busy}>
+            {busy ? "刷新中…" : "刷新"}
+          </button>
         </div>
-
-        {mode === "course" && stats && (
-          <>
-            <div className="stats">
-              <div className="stat">
-                <b>{stats.total}</b>
-                <span>总错题</span>
-              </div>
-              <div className="stat">
-                <b>{stats.unresolved}</b>
-                <span>未掌握</span>
-              </div>
-              {stats.byErrorType.slice(0, 4).map((t) => (
-                <div className="stat" key={t.error_type}>
-                  <b>{t.n}</b>
-                  <span>{ERROR_LABEL[t.error_type] ?? t.error_type}</span>
-                </div>
-              ))}
-            </div>
-
-            {stats.byErrorType.length > 0 && (
-              <div className="chips">
-                <button
-                  type="button"
-                  className={`chip${filter === "" ? " on" : ""}`}
-                  onClick={() => setFilter("")}
-                >
-                  全部
-                </button>
-                {stats.byErrorType.map((t) => (
-                  <button
-                    type="button"
-                    key={t.error_type}
-                    className={`chip${filter === t.error_type ? " on" : ""}`}
-                    onClick={() => setFilter(t.error_type)}
-                  >
-                    {ERROR_LABEL[t.error_type] ?? t.error_type} {t.n}
-                  </button>
-                ))}
-              </div>
-            )}
-          </>
-        )}
+        <fieldset className="mistake-status-tabs" aria-label="按掌握状态筛选">
+          {(
+            [
+              ["all", "全部", stats?.total ?? 0],
+              ["unresolved", "未掌握", stats?.unresolved ?? 0],
+              ["resolved", "已掌握", (stats?.total ?? 0) - (stats?.unresolved ?? 0)],
+            ] as const
+          ).map(([value, label, count]) => (
+            <button
+              type="button"
+              key={value}
+              aria-pressed={filter === value}
+              onClick={() => setFilter(value)}
+            >
+              <span>{label}</span>
+              <b>{count}</b>
+            </button>
+          ))}
+        </fieldset>
 
         {err && <div className="alert errbox">{err}</div>}
 
-        {/* 空态给出下一步，别让这一页变成死路 */}
-        {!busy &&
-          !err &&
-          ((mode === "course" && shown.length === 0) ||
-            (mode === "all" && groups.length === 0)) && (
-            <p className="hint">还没有错题。去「改错」提交一次，这里才会出现记录。</p>
-          )}
-
-        {mode === "course" ? (
-          <div className="mistakes">{shown.map(card)}</div>
-        ) : (
-          <div className="mistakegroups">
-            {groups.map((g) => (
-              <section className="mkgroup" key={g.course_code ?? "__none__"}>
-                <div className="row between">
-                  <h3>
-                    {g.course_name}
-                    {g.course_code && <span className="tag subj">{g.course_code}</span>}
-                  </h3>
-                </div>
-                <div className="mistakes">{g.mistakes.map(card)}</div>
-              </section>
-            ))}
-          </div>
+        {!busy && !err && shown.length === 0 && (
+          <p className="hint">
+            {!course
+              ? "请先选择科目"
+              : list.length === 0
+                ? "本科目暂无错题"
+                : filter === "resolved"
+                  ? "暂无已掌握的错题"
+                  : "暂无未掌握的错题"}
+          </p>
         )}
+        <div className="mistakes" aria-busy={busy}>
+          {shown.map(card)}
+        </div>
       </section>
     </div>
   );
