@@ -14,21 +14,41 @@
 
 ## 二、快速开始
 
-```powershell
+```
 cd D:\AI学习伙伴
 
-# 1. 安装依赖（首次）
-$env:npm_config_cache = "D:\AI学习伙伴\.npm-cache"
+# 1. 下载
+git clone https://github.com/jing161866666/AI_assistant.git
+cd AI_assistant
+
+# 2. 安装依赖
 npm install
+cd python
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[web]"
+cd ..
 
-# 2. 环境自检
-npm run doctor
+# 3. 配置key
+Copy-Item .env.example .env
+notepad .env
 
-# 3. 初始化（或升级）数据库
-npm run init-db
+# 4. 初始化数据库
+npm run init-db          # 建表
+npm run import:calendar  # 2026-2027 校历 + 节次
+npm run import:timetable # 内置课表（空库安全）
 
-# 4. 启动 API 服务
-npm run dev
+# 5. 构建前端
+npm run init-db          # 建表
+npm run import:calendar  # 2026-2027 校历 + 节次
+npm run import:timetable # 内置课表（空库安全）
+
+# 6. 启动
+# 必须在仓库根执行，否则 data 路径会落到 python/ 下面
+$env:PYTHONPATH = "$PWD\python"
+python -m study_core.cli init
+python -m study_core.cli serve --port 8788
+
 ```
 
 ### 配置模型 Key
