@@ -20,45 +20,36 @@ cd D:\AI学习伙伴
 # 1. 下载
 git clone https://github.com/jing161866666/AI_assistant.git
 cd AI_assistant
-
-# 2. 安装依赖
 npm install
-cd python
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -e ".[web]"
-cd ..
+npm --prefix web install
 
-# 3. 配置key
+# 2. 配置key
 Copy-Item .env.example .env
 notepad .env
 
-# 4. 初始化数据库
+# 3. 初始化数据库
 npm run init-db          # 建表
 npm run import:calendar  # 2026-2027 校历 + 节次
-npm run import:timetable # 内置课表（空库安全）
+npm run import:timetable # 内置课表（测试可选）
 
-# 5. 构建前端
-npm run init-db          # 建表
-npm run import:calendar  # 2026-2027 校历 + 节次
-npm run import:timetable # 内置课表（空库安全）
-
-# 6. 启动
-# 必须在仓库根执行，否则 data 路径会落到 python/ 下面
-$env:PYTHONPATH = "$PWD\python"
-python -m study_core.cli init
-python -m study_core.cli serve --port 8788
+# 4. 启动！
+npm start
 
 ```
 
 ### 配置模型 Key
-
-```powershell
-Copy-Item .env.example .env
 ```
+# 阿里云百炼（DashScope）：看图转录 + 向量化
+LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+LLM_API_KEY=sk-你的百炼Key
 
-然后编辑 `.env`，**需填写第 5 行的 `LLM_API_KEY`**。
+EMBED_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+EMBED_API_KEY=sk-你的百炼Key
 
+# DeepSeek：解题 / 判对错 / 抽取 / 生成日程
+FAST_BASE_URL=https://api.deepseek.com/v1
+FAST_API_KEY=sk-你的DeepSeekKey
+```
 
 
 ### 模型名实测
